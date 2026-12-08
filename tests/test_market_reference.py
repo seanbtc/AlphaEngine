@@ -1,5 +1,6 @@
 """外部估值参考（F&G / AHR999 / 200MA）测试。"""
 import sys
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 _ALPHA_ROOT = Path(__file__).resolve().parents[1]
@@ -27,10 +28,12 @@ class _FakeResponse:
 
 def test_fear_greed_parse_and_average(monkeypatch):
     market_reference.clear_cache()
+    now = datetime.now(timezone.utc).replace(hour=12, minute=0, second=0, microsecond=0)
+    stamps = [int((now - timedelta(days=offset)).timestamp()) for offset in (0, 1, 2)]
     payload = {'data': [
-        {'value': '10', 'value_classification': 'Extreme Fear', 'timestamp': '1795219200'},
-        {'value': '12', 'value_classification': 'Extreme Fear', 'timestamp': '1795132800'},
-        {'value': '20', 'value_classification': 'Extreme Fear', 'timestamp': '1795046400'},
+        {'value': '10', 'value_classification': 'Extreme Fear', 'timestamp': str(stamps[0])},
+        {'value': '12', 'value_classification': 'Extreme Fear', 'timestamp': str(stamps[1])},
+        {'value': '20', 'value_classification': 'Extreme Fear', 'timestamp': str(stamps[2])},
     ]}
     monkeypatch.setattr(market_reference.requests, 'get',
                         lambda *args, **kwargs: _FakeResponse(payload))
@@ -40,7 +43,7 @@ def test_fear_greed_parse_and_average(monkeypatch):
     assert result['classification'] == '极度恐惧'
     assert result['avg_7d'] == pytest.approx(14.0)
     assert result['avg_30d'] == pytest.approx(14.0)
-    assert result['as_of'] == '2026-11-21'
+    assert result['as_of'] == now.date().isoformat()
     assert result['stale'] is False
 
 

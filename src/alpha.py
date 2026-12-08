@@ -30,6 +30,7 @@ from src.pending_analysis import PendingAnalysis
 from src.cycle_context import build_cycle_context
 from src.datafeed import DataFeed
 from src.market_reference import collect_market_reference
+from src.onchain_context import collect_onchain_context, summarize_for_state
 from src.notify import DingTalk
 from src.scorecard import build_scorecard
 from src.thesis import (adopt_thesis, append_event as append_thesis_event,
@@ -210,6 +211,11 @@ def init_components(cfg: dict):
     }
     if (cfg.get("market_reference") or {}).get("enabled", False):
         components["market_reference"] = collect_market_reference
+    onchain_cfg = cfg.get("onchain_context") or {}
+    if onchain_cfg.get("enabled", False):
+        components["onchain_context"] = (
+            lambda now=None: collect_onchain_context(now=now, cfg=onchain_cfg)
+        )
     return components
 
 
@@ -237,6 +243,22 @@ def print_status(components: dict):
         if pending_tweets > 0:
             line += f" | PendingTweets={pending_tweets}"
     print(line.lstrip() if line.strip() else "")
+    onchain_provider = components.get("onchain_context")
+    if callable(onchain_provider):
+        try:
+            onchain = onchain_provider()
+        except Exception as exc:  # noqa: BLE001 - 只读展示，不影响状态
+            print(f"[Onchain] 状态读取失败: {exc}")
+        else:
+            if isinstance(onchain, dict) and onchain.get("available"):
+                metrics = onchain.get("metrics") or {}
+                stale = " (stale)" if onchain.get("stale") else ""
+                score = onchain.get("score")
+                score_text = f"{score:.3f}" if isinstance(score, (int, float)) else "?"
+                print(f"[Onchain] {onchain.get('as_of')} | {onchain.get('regime')} | "
+                      f"score={score_text} | "
+                      f"MVRV-Z={metrics.get('mvrv_z')} | NUPL={metrics.get('nupl')} | "
+                      f"Goldilocks={'yes' if onchain.get('goldilocks') else 'no'}{stale}")
 
 
 def build_market_state(components: dict, price: float = None,
@@ -297,6 +319,15 @@ def build_market_state(components: dict, price: float = None,
                 state["market_reference"] = ref
         except Exception as exc:
             print(f"[MarketRef] 外部指标获取失败 (不影响本轮): {exc}")
+    # 链上定量锚点 (MVRV/SOPR/NUPL/盈利供应)：只读，默认 disabled；失败不阻塞
+    onchain_provider = components.get("onchain_context")
+    if callable(onchain_provider):
+        try:
+            onchain = onchain_provider(now=datetime.now(timezone.utc))
+            if isinstance(onchain, dict):
+                state["onchain"] = onchain
+        except Exception as exc:
+            print(f"[Onchain] 链上上下文构建失败 (不影响本轮): {exc}")
     # 周期定位与历史类比 (日线, 纯数据): 辅助 AI 校准估值; 失败不阻塞主流程
     cycle_cfg = (components.get("cfg") or {}).get("cycle_context") or {}
     if cycle_cfg.get("enabled", False):
@@ -321,6 +352,45 @@ def _record_ma_state(sm, market_state: dict) -> dict:
     summary["updated_at"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z"
     sm.set("ma", summary)
     return summary
+
+
+def _record_onchain_state(sm, market_state: dict) -> dict | None:
+    """把链上上下文摘要写入 state["onchain"]；未启用/无数据时不写。"""
+    context = (market_state or {}).get("onchain")
+    if not isinstance(context, dict) or not context:
+        return None
+    summary = summarize_for_state(context)
+    summary["updated_at"] = datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z"
+    sm.set("onchain", summary)
+    return summary
+
+
+def _apply_onchain_conflict(analysis: dict | None, market_state: dict | None) -> dict | None:
+    """AI 估值与链上分数分歧 >0.25 → 降置信；只改 confidence/审计块，不改估值。"""
+    if not isinstance(analysis, dict):
+        return analysis
+    context = (market_state or {}).get("onchain") or {}
+    if not context.get("available"):
+        return analysis
+    score = context.get("score")
+    valuation = analysis.get("valuation")
+    try:
+        diff = abs(float(valuation) - float(score))
+    except (TypeError, ValueError):
+        return analysis
+    if diff <= 0.25:
+        return analysis
+    analysis["valuation_confidence"] = "low"
+    analysis["onchain_conflict"] = {
+        "ai": round(float(valuation), 4),
+        "onchain": round(float(score), 4),
+        "diff": round(diff, 4),
+        "regime": context.get("regime"),
+        "as_of": context.get("as_of"),
+    }
+    print(f"[Onchain] AI 估值 {float(valuation):.2f} vs 链上分数 {float(score):.2f} "
+          f"分歧 {diff:.2f} >0.25 → confidence=low")
+    return analysis
 
 
 def _feature_enabled(cfg: dict, name: str) -> bool:
@@ -1071,6 +1141,7 @@ def run_cycle(components: dict) -> bool:
         ctx = memory.get_context_for_ai()
         market_state = build_market_state(c, btc_price)
         _record_ma_state(sm, market_state)
+        _record_onchain_state(sm, market_state)
         # Phase 1: 先评估当前命题, 再把成绩单+命题注入本轮 prompt (只读)
         thesis_current = _refresh_current_thesis(c, market_state)
         evaluated_this_cycle = True
@@ -1120,6 +1191,8 @@ def run_cycle(components: dict) -> bool:
         if analysis and not is_valid(analysis.get("valuation")):
             print(f"  [Valuation] AI 估值非法 {analysis.get('valuation')!r}, 本轮作废")
             analysis = None
+
+        analysis = _apply_onchain_conflict(analysis, market_state)
 
         if analysis:
             valuation = round(float(analysis.get("valuation")), 4)
@@ -1248,6 +1321,7 @@ def run_cycle(components: dict) -> bool:
         if idle_market_state is not None:
             try:
                 ma_summary = _record_ma_state(sm, idle_market_state)
+                _record_onchain_state(sm, idle_market_state)
                 if ma_summary.get("available"):
                     print(f"  MA 趋势: {ma_summary.get('zone')} "
                           f"(截至 {ma_summary.get('as_of')})")

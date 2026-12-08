@@ -133,6 +133,18 @@ Web 侧由 `Web/web.py::load_alpha_engine_ma` 读取。
 周期定位与历史类比仅辅助判断 cycle_position/confidence，样本量小（尤其 B），不构成短期交易信号。
 配置见 `config.json` → `cycle_context`（统计窗口、去抖间隔、阶段/类比阈值、减半日期）。
 
+### 链上定量上下文（可选，默认关闭）
+
+`src/onchain_context.py` 读取 `research/alpha_onchain` 生成的日频数据集
+（`KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz`），把 MVRV/SOPR/STH-SOPR/NUPL/盈利供应占比/
+链上分数/regime/Goldilocks 作为 AI 的“定量锚点”注入 prompt 与 `state.json`。
+
+- **默认 `onchain_context.enabled=false`**：不改变现有估值/推送/状态；
+- 开启后只读最后一行，不联网、不下单；数据缺失/过期 fail-open，主流程继续；
+- AI 估值与链上分数分歧 >0.25 时，prompt 要求解释并把 `valuation_confidence` 降为 low；
+- 配置见 `config.json` → `onchain_context`（`source_path`、`stale_hours`、分数带）；
+- 研究包用法见 `research/alpha_onchain/README.md`；升级计划见 `ALPHA-V2-ONCHAIN-PLAN.md`。
+
 ## 快速开始
 
 ### 安装

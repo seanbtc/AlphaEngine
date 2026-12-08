@@ -21,6 +21,7 @@ if _REPO_ROOT not in sys.path:
 from AIService.client import DEFAULT_ENDPOINT, AIClient
 from src.link_reader import read_link_content
 from src.cycle_context import format_cycle_context
+from src.onchain_context import format_onchain_context
 from src.thesis import format_thesis_for_prompt, normalize_thesis
 from src.valuation import is_valid
 
@@ -654,7 +655,9 @@ class Analyzer:
         thesis_text = format_thesis_for_prompt(market_state.get("thesis"))
         if thesis_text:
             text += "\n" + thesis_text
-        return (text + self._format_ma_context(market_state.get("ma_context"))
+        onchain_text = format_onchain_context(market_state.get("onchain"))
+        return (text + onchain_text
+                + self._format_ma_context(market_state.get("ma_context"))
                 + format_cycle_context(market_state.get("cycle_context")))
 
     @staticmethod
