@@ -532,7 +532,7 @@ class Knowledge:
                        temperature: float = None,
                        forecast: dict = None, source_type_counts: dict = None,
                        cross_check: dict = None, valuation_label: str = None,
-                       anchor: dict = None, calibration: dict = None):
+                       onchain: dict = None):
         """记录一条预测 (valuation = 本轮 AI 估值 0~1)。
 
         追溯字段: prompt_hash 可选 (缺省取 analyzer.prompt_hash, 再回退模块常量
@@ -590,10 +590,8 @@ class Knowledge:
             entry["source_type_counts"] = source_type_counts
         if isinstance(cross_check, dict) and cross_check:
             entry["cross_check"] = cross_check
-        if isinstance(anchor, dict) and anchor:
-            entry["valuation_anchor"] = anchor
-        if isinstance(calibration, dict) and calibration:
-            entry["valuation_calibration"] = calibration
+        if isinstance(onchain, dict) and onchain:
+            entry["onchain_context"] = onchain
         self._append_jsonl(self.prediction_log_file, entry)
 
     def _prediction_id(self, pred: dict) -> str:

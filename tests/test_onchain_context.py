@@ -90,13 +90,16 @@ def test_load_context_missing_or_bad(tmp_path):
 def test_format_context_and_summary(tmp_path):
     path = tmp_path / "x.csv.gz"
     _write_csv(path, [_row("2024-01-02")])
-    ctx = load_onchain_context({"source_path": str(path)},
+    ctx = load_onchain_context({"source_path": str(path), "prompt_include_scores": False},
                                now=datetime(2024, 1, 2, tzinfo=timezone.utc))
     text = format_onchain_context(ctx)
-    assert "链上定量锚点" in text
-    assert "GOLDILOCKS" in text
-    assert "Goldilocks: 是" in text
-    assert "链上分数" in text
+    assert "链上日频数据" in text
+    assert "MVRV" in text
+    assert "交易所净流" in text
+    # 默认不给非 AI 评分/状态标签
+    assert "链上分数" not in text
+    assert "GOLDILOCKS" not in text
+    assert "Goldilocks: " not in text
     assert format_onchain_context(None) == ""
     assert format_onchain_context({"available": False}) == ""
 
@@ -106,10 +109,20 @@ def test_format_context_and_summary(tmp_path):
     assert summary["goldilocks"] is True
 
 
+def test_format_context_can_include_research_labels(tmp_path):
+    path = tmp_path / "x.csv.gz"
+    _write_csv(path, [_row("2024-01-02")])
+    ctx = load_onchain_context({"source_path": str(path), "prompt_include_scores": True},
+                               now=datetime(2024, 1, 2, tzinfo=timezone.utc))
+    text = format_onchain_context(ctx)
+    assert "链上分数" in text
+    assert "GOLDILOCKS" in text
+
+
 def test_analyzer_market_state_includes_onchain_block(tmp_path):
     path = tmp_path / "x.csv.gz"
     _write_csv(path, [_row("2024-01-02")])
-    ctx = load_onchain_context({"source_path": str(path)},
+    ctx = load_onchain_context({"source_path": str(path), "prompt_include_scores": False},
                                now=datetime(2024, 1, 2, tzinfo=timezone.utc))
     analyzer = Analyzer({"enabled": False})
     text = analyzer._format_market_state({
@@ -117,9 +130,9 @@ def test_analyzer_market_state_includes_onchain_block(tmp_path):
         "valuation_label": "中性偏下",
         "onchain": ctx,
     })
-    assert "链上定量锚点" in text
-    assert "GOLDILOCKS" in text
-    assert "valuation_confidence" in text
+    assert "链上日频数据" in text
+    assert "MVRV" in text
+    assert "链上分数" not in text
 
 
 def test_source_path_resolves_relative_to_workspace():
@@ -127,20 +140,3 @@ def test_source_path_resolves_relative_to_workspace():
 
     resolved = _resolve_path({"source_path": "KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz"})
     assert resolved.as_posix().endswith("investment/KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz")
-
-
-def test_apply_onchain_conflict_downgrades_confidence():
-    from src.alpha import _apply_onchain_conflict
-
-    analysis = {"valuation": 0.2, "valuation_confidence": "medium"}
-    market_state = {"onchain": {"available": True, "score": 0.8, "regime": "EUPHORIA",
-                                 "as_of": "2026-12-07"}}
-    updated = _apply_onchain_conflict(analysis, market_state)
-    assert updated["valuation_confidence"] == "low"
-    assert updated["onchain_conflict"]["diff"] == pytest.approx(0.6)
-    assert updated["onchain_conflict"]["regime"] == "EUPHORIA"
-
-    # 分歧小/不可用时不改
-    same = {"valuation": 0.6, "valuation_confidence": "high"}
-    assert _apply_onchain_conflict(same, market_state)["valuation_confidence"] == "high"
-    assert _apply_onchain_conflict(same, {"onchain": {"available": False}})["valuation_confidence"] == "high"

@@ -3,6 +3,10 @@
 > 状态：**计划稿，待用户确认**（2026-12-09，2-开发 起草）
 > 范围：`AlphaEngine`（估值/信号）+ `AutoDCA` Alpha 三线（L/H/T，执行）+ `research/factors`（数据/验证）
 > 红线：本计划**不改 live、不下单、不部署**；所有新逻辑先影子/回测，过 gate 后再谈实盘。
+>
+> **2026-12-09 最终裁定**：不转策略、不启用 `alpha_L/H/T`；AlphaEngine 采用 **AI 唯一评估**，
+> 链上数据以原始/透明派生指标注入 prompt（`onchain_context.enabled=true`、`prompt_include_scores=false`）；
+> **不启用 anchor/blend/clamp**，估值的 anchor 仅保留在 `research/alpha_onchain` 做历史研究。
 
 ---
 
@@ -12,8 +16,9 @@
   `python3 research/cli.py onchain fetch|build|status`；CoinMetrics 实测 2010-07→2026-12-07 共 6004 行。
 - **P1 研究原型已落地**：H-OC1/2/3 + 三线 v2 日频回测与报告（`onchain backtest`）；
   Goldilocks/SOPR 依赖 BGeometrics 免费档（约 4 年），长历史 H-OC2/3 用 CoinMetrics MVRV/NUPL。
-- **P2 AlphaEngine 原型已落地**：`src/onchain_context.py` + `config.json` `onchain_context`（默认 `enabled=false`）；
-  开启后只注入 prompt/state，不直接改估值/下单；AlphaEngine 测试 552 passed / 3 skipped。
+- **P2 AlphaEngine 已落地**：`src/onchain_context.py` + `config.json` `onchain_context`
+  （`enabled=true`、`prompt_include_scores=false`）：只注入原始/透明派生指标，AI 唯一评估；
+  不直接改估值/下单；AlphaEngine 测试 552 passed / 3 skipped。
 - **P3 仅研究近似**：三线 v2 在 `research/alpha_onchain/backtest.py` 模拟；**未改 AutoDCA runner/plans.csv**，
   `alpha_L/H/T` 仍 disabled。
 - **首轮结果（2022-12→2026-12，BGeometrics 4 年）**：
@@ -23,23 +28,20 @@
   - H-OC3 空头 -2.60% → 负边际，停止。
   - BTC 口径：仅 L **1.874 BTC**、三线 v2 1.822 BTC、现行单阈值 **0.942 BTC**（1 BTC 起）；
     H/T 空头拖累，**保持 disabled**。
-- **建议**：不要重新启用现行 `alpha_L/H/T`；若恢复，只恢复 L，且用 Goldilocks 入场（不是 score≤0.30），
-  先 shadow 4 周 + 3-审核；H/T 继续关闭。
+- **研究结论（不执行）**：不要重新启用现行 `alpha_L/H/T`；H/T 无正边际。该策略线已按用户决定放弃。
 - **未做**：服务器部署、live 启用、付费数据、全周期 SOPR/盈利供应历史、3-审核。
 
-### 2026-12-09 追加：转向“估值准确性框架”，不做策略改造
+### 2026-12-09 最终实施：AI 唯一评估 + 链上原始数据
 
-用户决定**放弃以策略方式改造**（不再推进 H-OC1/H-OC3 交易化、不启用 Alpha 三线），改为优化 AlphaEngine 的估值框架：
+用户决定**放弃以策略方式改造**，并选择 **audit / AI 唯一评估**：
 
-- 新增 `src/valuation_anchor.py`：确定性 0–1 估值锚
-  `0.50×链上分数 + 0.20×200MA偏离 + 0.20×AHR999 + 0.10×F&G`；缺失分量归一化。
-- 默认 `valuation.anchor.mode=audit`：每轮记录 `valuation_anchor`/`valuation_calibration`，
-  **不改变 AI 估值/置信**；`blend/clamp` 需显式开启；`prompt_inject=false` 默认不写 prompt。
-- 历史评估（2011-07→2026-12）：锚在 **730 天** Rank IC **-0.345**（t -25.7）、分桶单调性 **-0.745**；
-  365 天 IC -0.023；30/90/180 天 IC 为正（趋势/动量）。
-  → 锚是 **1–2 年慢周期估值先验**，不是 30/90 天方向信号；校准应看 365/730 天。
-- 下一步：audit 8–12 周 → 比较 AI/锚/blend 的 365/730 天分桶/IC → 再决定是否开 `blend`；
-  不改变 30/90 天 forecast 的口径。
+- `onchain_context.enabled=true`：把 MVRV/MVRV-Z/NUPL/SOPR/STH-SOPR/LTH-SOPR/Realized Price/
+  盈利供应/UTXO 盈利/交易所净流/盈利供应RSI30/STH-SOPR偏离/价格-200MA偏离注入 prompt；
+- `prompt_include_scores=false`：不注入综合评分、regime、Goldilocks、权重；
+- **不启用 anchor/blend/clamp**；`src/valuation_anchor.py` 已移除；
+- 审计：`state.onchain` + `prediction_log.onchain_context` 记录每轮输入，供事后复盘；
+- 研究锚（`research/alpha_onchain/anchor.py`）只做历史研究，不参与估值；
+- 评价 Alpha 值用 **365/730 天** 的排序能力，不用 30/90 天。
 
 ---
 

@@ -207,37 +207,16 @@
     "enabled": true
   },
   "onchain_context": {
-    "_note": "链上定量锚点（研究层产物，只读）：MVRV/NUPL/SOPR/STH-SOPR/盈利供应占比/链上分数/regime/Goldilocks。数据由 research/alpha_onchain 生成到 KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz。默认 enabled=false，不影响现有估值；开启后只注入 prompt/state，不直接改 valuation 或下单。source_path 相对工作区根目录解析；stale_hours 超时标记 stale（仍展示但提示）。",
-    "enabled": false,
+    "_note": "链上日频数据（研究层产物，只读）：MVRV/MVRV-Z/NUPL/SOPR/STH-SOPR/LTH-SOPR/Realized Price/盈利供应/UTXO盈利/交易所净流/盈利供应RSI30/STH-SOPR偏离/价格-200MA偏离。数据由 research/alpha_onchain 生成到 KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz。enabled=true 时只把原始/透明派生指标注入 prompt 与 state，由 AI 独立评估；不提供综合评分/regime/Goldilocks/权重（prompt_include_scores=false）。失败/过期 fail-open，不直接改 valuation 或下单。source_path 相对工作区根目录解析；stale_hours 超时标记 stale。",
+    "enabled": true,
     "source_path": "KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz",
     "stale_hours": 48,
-    "score_cheap": 0.25,
-    "score_expensive": 0.75
+    "prompt_include_scores": false
   },
   "valuation": {
-    "_note": "0–1 市场估值 (0=极度低估, 1=极度高估), 由 AI 每轮直接输出, 本地不做平滑/冷却/连续确认/状态机推进; 无新信息时估值保持不变。档位口径: 0-0.2 极度低估 / 0.2-0.5 轻度低估 / 0.5-0.8 轻度高估 / 0.8-1 极度高估 (左闭右开)。cross_check: 同一 prompt 采样 samples 次 (1=关闭); 样本跨档不一致 → valuation_confidence 降级 low; 档内数值离散仅留痕, 不改变置信。",
+    "_note": "0–1 市场估值 (0=极度低估, 1=极度高估), 由 AI 每轮直接输出, 本地不做平滑/冷却/连续确认/状态机推进; 无新信息时估值保持不变。档位口径: 0-0.2 极度低估 / 0.2-0.5 轻度低估 / 0.5-0.8 轻度高估 / 0.8-1 极度高估 (左闭右开)。cross_check: 同一 prompt 采样 samples 次 (1=关闭); 样本跨档不一致 → valuation_confidence 降级 low; 档内数值离散仅留痕, 不改变置信。估值全部由 AI 判断，不使用非 AI 评估权重/混合/限幅。",
     "cross_check": {
       "samples": 2
-    },
-    "anchor": {
-      "_note": "估值锚 (0=最便宜,1=最贵)。weights 缺失分量按剩余权重归一化; coverage<min_coverage 视为不可用; mode=off|shadow|blend|clamp; shadow 只记录; blend=blend_ai_weight×AI+(1-w)×anchor; clamp=AI 限制在 anchor±clamp_band; 默认 shadow, 不改变现有估值。",
-      "enabled": true,
-      "mode": "audit",
-      "source_path": "KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz",
-      "stale_hours": 48,
-      "min_coverage": 0.5,
-      "weights": {
-        "onchain": 0.5,
-        "ma": 0.2,
-        "ahr999": 0.2,
-        "fng": 0.1
-      },
-      "ma_scale": 2.0,
-      "ahr_scale": 2.0,
-      "divergence_threshold": 0.25,
-      "blend_ai_weight": 0.6,
-      "clamp_band": 0.25,
-      "prompt_inject": false
     }
   }
 }

@@ -85,6 +85,7 @@ def load_onchain_context(cfg: dict | None = None, *, now: datetime | None = None
     regime = str(row.get("regime") or "").strip().upper()
     return {
         "available": score is not None and bool(regime),
+        "prompt_include_scores": bool((cfg or {}).get("prompt_include_scores", False)),
         "as_of": as_of_text,
         "age_hours": round(age_hours, 2),
         "stale": age_hours > stale_hours,
@@ -111,7 +112,11 @@ def _score_band(score: float | None, cfg: dict) -> str:
 
 
 def format_onchain_context(context: dict | None) -> str:
-    """渲染为 prompt 的紧凑段落；不可用/未提供时返回空串。"""
+    """渲染为 prompt 的紧凑段落；不可用/未提供时返回空串。
+
+    默认只给 **原始指标/透明派生指标**，不注入综合评分、regime、Goldilocks 或权重；
+    这些研究标签仍保存在 state/审计中，但不参与 AI 判断。
+    """
     if not context or not context.get("available"):
         return ""
     metrics = context.get("metrics") or {}
@@ -128,21 +133,38 @@ def format_onchain_context(context: dict | None) -> str:
             return "?"
         return f"{value * 100.0:.{digits}f}%"
 
+    def _money(key: str) -> str:
+        value = metrics.get(key)
+        if value is None:
+            return "?"
+        sign = "-" if value < 0 else ""
+        amount = abs(value)
+        if amount >= 1e9:
+            return f"{sign}${amount / 1e9:.2f}B"
+        if amount >= 1e6:
+            return f"{sign}${amount / 1e6:.1f}M"
+        return f"{sign}${amount:,.0f}"
+
     stale = " | **数据已过期**" if context.get("stale") else ""
-    gold = "是" if context.get("goldilocks") else "否"
     lines = [
-        "## 链上定量锚点（日频，辅助参考，不单独构成结论）",
-        f"- as_of: {context.get('as_of')} | 状态: {context.get('regime') or '?'} | "
-        f"Goldilocks: {gold}{stale}",
+        "## 链上日频数据（原始指标，供 AI 独立评估）",
+        f"- as_of: {context.get('as_of')}{stale}",
         f"- MVRV: {_fmt('mvrv')} | MVRV Z: {_fmt('mvrv_z', 3)} | NUPL: {_fmt('nupl', 3)} | "
-        f"SOPR: {_fmt('sopr')} | STH-SOPR: {_fmt('sth_sopr')}",
-        f"- 盈利供应占比: {_fmt('supply_profit_pct', 4)}% | 盈利供应 RSI30: "
-        f"{_fmt('profit_rsi30', 3)} | STH-SOPR 30日偏离: {_pct('sth_sopr_dev30')} | "
-        f"链上分数: {_fmt('onchain_score', 3)}（0=最便宜，1=最贵）",
-        "- 使用规则: 链上分数/状态是量化参考；若 AI 估值与链上分数方向明显冲突"
-        "（>0.25），必须在 valuation_evidence 说明原因，并把 valuation_confidence 降为 low。"
-        "不要仅凭链上数据给出 <0.20 / >0.80 的极端值，仍需多维证据。",
+        f"SOPR: {_fmt('sopr')} | STH-SOPR: {_fmt('sth_sopr')} | LTH-SOPR: {_fmt('lth_sopr')}",
+        f"- Realized Price: {_money('realized_price')} | 盈利供应占比: {_fmt('supply_profit_pct', 4)}% | "
+        f"UTXO 盈利占比: {_fmt('utxo_profit_pct', 4)}% | 交易所净流: {_money('exchange_netflow_usd')}",
+        f"- 盈利供应 RSI30: {_fmt('profit_rsi30', 3)} | STH-SOPR 30日偏离: {_pct('sth_sopr_dev30')} | "
+        f"STH-SOPR z30: {_fmt('sth_sopr_z30', 3)} | NUPL 30日波动: {_fmt('nupl_vol30', 3)}",
+        f"- 价格/200MA 偏离: {_pct('price_to_sma200')}",
+        "- 说明：以上为原始或透明派生指标；本块不提供综合评分/regime/Goldilocks/权重，"
+        "由 AI 结合推文与外部参考独立判断。",
     ]
+    if context.get("prompt_include_scores"):
+        gold = "是" if context.get("goldilocks") else "否"
+        lines.append(
+            f"- 研究标签（非 AI 权重，仅参考）：链上分数 {_fmt('onchain_score', 3)} | "
+            f"regime {context.get('regime') or '?'} | Goldilocks {gold}"
+        )
     return "\n".join(lines) + "\n"
 
 
