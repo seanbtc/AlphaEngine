@@ -204,6 +204,11 @@ def main(argv=None) -> int:
     parser.add_argument("--stale-hours", type=float, default=None)
     args = parser.parse_args(argv)
     cfg = {}
+    try:
+        from src.config_loader import load_config
+        cfg = dict(load_config().get("onchain_context") or {})
+    except Exception:  # noqa: BLE001 - CLI 无配置时回退默认
+        cfg = {}
     if args.stale_hours is not None:
         cfg["stale_hours"] = args.stale_hours
     context = load_onchain_context(cfg)
