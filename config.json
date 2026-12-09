@@ -210,7 +210,7 @@
     "_note": "链上日频数据（研究层产物，只读）：MVRV/MVRV-Z/NUPL/SOPR/STH-SOPR/LTH-SOPR/Realized Price/盈利供应/UTXO盈利/交易所净流/盈利供应RSI30/STH-SOPR偏离/价格-200MA偏离。数据由 research/alpha_onchain 生成到 KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz。enabled=true 时只把原始/透明派生指标注入 prompt 与 state，由 AI 独立评估；不提供综合评分/regime/Goldilocks/权重（prompt_include_scores=false）。失败/过期 fail-open，不直接改 valuation 或下单。source_path 相对工作区根目录解析；stale_hours 超时标记 stale。",
     "enabled": true,
     "source_path": "KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz",
-    "stale_hours": 48,
+    "stale_hours": 72,
     "prompt_include_scores": false
   },
   "valuation": {
