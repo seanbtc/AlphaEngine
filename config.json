@@ -218,6 +218,26 @@
     "_note": "0–1 市场估值 (0=极度低估, 1=极度高估), 由 AI 每轮直接输出, 本地不做平滑/冷却/连续确认/状态机推进; 无新信息时估值保持不变。档位口径: 0-0.2 极度低估 / 0.2-0.5 轻度低估 / 0.5-0.8 轻度高估 / 0.8-1 极度高估 (左闭右开)。cross_check: 同一 prompt 采样 samples 次 (1=关闭); 样本跨档不一致 → valuation_confidence 降级 low; 档内数值离散仅留痕, 不改变置信。",
     "cross_check": {
       "samples": 2
+    },
+    "anchor": {
+      "_note": "估值锚 (0=最便宜,1=最贵)。weights 缺失分量按剩余权重归一化; coverage<min_coverage 视为不可用; mode=off|shadow|blend|clamp; shadow 只记录; blend=blend_ai_weight×AI+(1-w)×anchor; clamp=AI 限制在 anchor±clamp_band; 默认 shadow, 不改变现有估值。",
+      "enabled": true,
+      "mode": "audit",
+      "source_path": "KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz",
+      "stale_hours": 48,
+      "min_coverage": 0.5,
+      "weights": {
+        "onchain": 0.5,
+        "ma": 0.2,
+        "ahr999": 0.2,
+        "fng": 0.1
+      },
+      "ma_scale": 2.0,
+      "ahr_scale": 2.0,
+      "divergence_threshold": 0.25,
+      "blend_ai_weight": 0.6,
+      "clamp_band": 0.25,
+      "prompt_inject": false
     }
   }
 }

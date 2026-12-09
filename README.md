@@ -145,6 +145,26 @@ Web 侧由 `Web/web.py::load_alpha_engine_ma` 读取。
 - 配置见 `config.json` → `onchain_context`（`source_path`、`stale_hours`、分数带）；
 - 研究包用法见 `research/alpha_onchain/README.md`；升级计划见 `ALPHA-V2-ONCHAIN-PLAN.md`。
 
+### 估值锚（框架层，默认只审计不改变估值）
+
+`src/valuation_anchor.py` 用确定性慢变量计算一个 0–1 **估值锚**（0=最便宜，1=最贵）：
+
+```text
+anchor = 0.50×链上分数 + 0.20×200MA偏离映射 + 0.20×AHR999映射 + 0.10×F&G/100
+```
+
+- 分量缺失时按剩余权重归一化；覆盖率 < `min_coverage` 视为不可用；
+- 与 `onchain_context` 独立：即使不把链上块注入 prompt，也可以只读数据集计算锚；
+- `config.json` → `valuation.anchor`：
+  - `mode=audit`（默认）：只记录 `valuation_anchor`/`valuation_calibration`，**不改变 AI 估值/置信**；
+  - `mode=blend`：`blend_ai_weight×AI + (1-w)×anchor`；
+  - `mode=clamp`：AI 限制在 `anchor±clamp_band`；
+  - `prompt_inject=false`：默认不把锚写进 AI prompt，避免改变现有行为。
+- 历史评估（`research/cli.py onchain anchor`）：锚在 **730 天** 上 Rank IC **-0.345**、分桶单调性 -0.745；
+  在 30/90/180 天为正（趋势/动量），说明它是 **1–2 年慢周期估值先验**，不是短期方向信号。
+- 建议：先跑 8–12 周 audit，比较 AI/锚/blend 的 365/730 天校准，再决定是否开 `blend`。
+- 完整方案见 `ALPHA-ACCURACY-PLAN.md`。
+
 ## 快速开始
 
 ### 安装

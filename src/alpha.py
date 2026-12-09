@@ -31,6 +31,8 @@ from src.cycle_context import build_cycle_context
 from src.datafeed import DataFeed
 from src.market_reference import collect_market_reference
 from src.onchain_context import collect_onchain_context, summarize_for_state
+from src.valuation_anchor import (calibrate_valuation, compute_anchor,
+                                  summarize_anchor)
 from src.notify import DingTalk
 from src.scorecard import build_scorecard
 from src.thesis import (adopt_thesis, append_event as append_thesis_event,
@@ -259,6 +261,13 @@ def print_status(components: dict):
                       f"score={score_text} | "
                       f"MVRV-Z={metrics.get('mvrv_z')} | NUPL={metrics.get('nupl')} | "
                       f"Goldilocks={'yes' if onchain.get('goldilocks') else 'no'}{stale}")
+    anchor_state = sm.get("valuation_anchor") or {}
+    anchor = (anchor_state or {}).get("anchor") or {}
+    if anchor.get("available"):
+        calibration = (anchor_state or {}).get("calibration") or {}
+        print(f"[Anchor] value={anchor.get('value')} coverage={anchor.get('coverage')} "
+              f"as_of={anchor.get('as_of')} | calibration={calibration.get('mode')}/"
+              f"{calibration.get('status')}")
 
 
 def build_market_state(components: dict, price: float = None,
@@ -328,6 +337,29 @@ def build_market_state(components: dict, price: float = None,
                 state["onchain"] = onchain
         except Exception as exc:
             print(f"[Onchain] 链上上下文构建失败 (不影响本轮): {exc}")
+    # 估值锚 (慢周期先验)：默认 shadow，只记录不改变 AI 估值；失败不阻塞
+    anchor_cfg = ((components.get("cfg") or {}).get("valuation") or {}).get("anchor") or {}
+    if anchor_cfg.get("enabled", False):
+        try:
+            onchain_ctx = state.get("onchain")
+            if not onchain_ctx:
+                source_cfg = {
+                    "source_path": anchor_cfg.get("source_path")
+                    or ((components.get("cfg") or {}).get("onchain_context") or {}).get("source_path"),
+                    "stale_hours": anchor_cfg.get("stale_hours", 48),
+                }
+                onchain_ctx = collect_onchain_context(now=datetime.now(timezone.utc),
+                                                      cfg=source_cfg)
+            anchor = compute_anchor(
+                onchain=onchain_ctx,
+                ma200=state.get("ma200"),
+                market_reference=state.get("market_reference"),
+                cfg=anchor_cfg,
+            )
+            anchor["prompt_inject"] = bool(anchor_cfg.get("prompt_inject", False))
+            state["valuation_anchor"] = anchor
+        except Exception as exc:
+            print(f"[Anchor] 估值锚构建失败 (不影响本轮): {exc}")
     # 周期定位与历史类比 (日线, 纯数据): 辅助 AI 校准估值; 失败不阻塞主流程
     cycle_cfg = (components.get("cfg") or {}).get("cycle_context") or {}
     if cycle_cfg.get("enabled", False):
@@ -391,6 +423,45 @@ def _apply_onchain_conflict(analysis: dict | None, market_state: dict | None) ->
     print(f"[Onchain] AI 估值 {float(valuation):.2f} vs 链上分数 {float(score):.2f} "
           f"分歧 {diff:.2f} >0.25 → confidence=low")
     return analysis
+
+
+def _apply_valuation_anchor(analysis: dict | None, market_state: dict | None,
+                            cfg: dict | None) -> dict | None:
+    """估值锚校准：shadow 只记录；blend/clamp 才改估值/置信。"""
+    if not isinstance(analysis, dict):
+        return analysis
+    anchor = (market_state or {}).get("valuation_anchor")
+    if not isinstance(anchor, dict) or not anchor.get("available"):
+        return analysis
+    anchor_cfg = ((cfg or {}).get("valuation") or {}).get("anchor") or {}
+    calibration = calibrate_valuation(
+        analysis.get("valuation"),
+        anchor=anchor,
+        cfg=anchor_cfg,
+        ai_confidence=analysis.get("valuation_confidence", "low"),
+    )
+    analysis["valuation_anchor"] = summarize_anchor(anchor)
+    analysis["valuation_calibration"] = calibration
+    if calibration.get("status") == "applied":
+        analysis["valuation_raw"] = analysis.get("valuation")
+        analysis["valuation"] = calibration.get("value")
+        analysis["valuation_confidence"] = calibration.get("confidence")
+    return analysis
+
+
+def _record_anchor_state(sm, market_state: dict, analysis: dict | None = None) -> dict | None:
+    """把估值锚/校准摘要写入 state；未启用/不可用时不写。"""
+    anchor = (market_state or {}).get("valuation_anchor")
+    calibration = (analysis or {}).get("valuation_calibration") if isinstance(analysis, dict) else None
+    if not isinstance(anchor, dict) and not isinstance(calibration, dict):
+        return None
+    summary = {
+        "anchor": summarize_anchor(anchor) if isinstance(anchor, dict) else {"available": False},
+        "calibration": calibration or {"available": False},
+        "updated_at": datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z",
+    }
+    sm.set("valuation_anchor", summary)
+    return summary
 
 
 def _feature_enabled(cfg: dict, name: str) -> bool:
@@ -1193,6 +1264,8 @@ def run_cycle(components: dict) -> bool:
             analysis = None
 
         analysis = _apply_onchain_conflict(analysis, market_state)
+        analysis = _apply_valuation_anchor(analysis, market_state, c.get("cfg"))
+        _record_anchor_state(sm, market_state, analysis)
 
         if analysis:
             valuation = round(float(analysis.get("valuation")), 4)
@@ -1247,6 +1320,8 @@ def run_cycle(components: dict) -> bool:
                 source_type_counts=analysis.get("source_type_counts"),
                 cross_check=analysis.get("cross_check"),
                 valuation_label=label,
+                anchor=analysis.get("valuation_anchor"),
+                calibration=analysis.get("valuation_calibration"),
             )
 
             has_analysis = True
@@ -1322,6 +1397,7 @@ def run_cycle(components: dict) -> bool:
             try:
                 ma_summary = _record_ma_state(sm, idle_market_state)
                 _record_onchain_state(sm, idle_market_state)
+                _record_anchor_state(sm, idle_market_state)
                 if ma_summary.get("available"):
                     print(f"  MA 趋势: {ma_summary.get('zone')} "
                           f"(截至 {ma_summary.get('as_of')})")
