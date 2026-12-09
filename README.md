@@ -144,6 +144,8 @@ Web 侧由 `Web/web.py::load_alpha_engine_ma` 读取。
   不提供综合评分/regime/Goldilocks/权重，由 AI 独立判断；
 - 只读最后一行，不联网、不下单；数据缺失/过期 fail-open，主流程继续；
 - `state.onchain` / `prediction_log.onchain_context` 保留本轮输入，供事后审计；
+- 每日 **03:30 UTC** 由服务器 `ops/alpha_onchain_daily.sh` 刷新数据；AI 评估仍为
+  **周二/周四/周六 12:25 北京**（不在盘中增加 AI 频率）；
 - 研究层的估值锚（`research/alpha_onchain/anchor.py`）**不参与估值**，只作为历史研究/对照；
 - 配置见 `config.json` → `onchain_context`；研究包用法见 `research/alpha_onchain/README.md`。
 
