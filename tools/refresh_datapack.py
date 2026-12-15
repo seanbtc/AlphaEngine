@@ -18,6 +18,7 @@ import json
 import math
 import os
 import statistics
+import subprocess
 import sys
 import urllib.request
 from datetime import datetime, timezone
@@ -133,15 +134,25 @@ def stablecoin_metrics(payload) -> dict:
 def fred_series_last(series_id: str, timeout: float = 30.0) -> float | None:
     text = None
     last_error = None
+    url = ""
     for scheme in ("https", "http"):
+        url = f"{scheme}://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}"
         try:
-            text = _get_text(
-                f"{scheme}://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}",
-                timeout=timeout,
-            )
+            text = _get_text(url, timeout=timeout)
             break
         except Exception as exc:  # noqa: BLE001 - 依次尝试 HTTPS/HTTP
             last_error = exc
+    if text is None:
+        # 某些服务器 Python TLS/HTTP 栈访问 FRED 会超时，但 curl 正常；用 curl 兜底。
+        try:
+            completed = subprocess.run(
+                ["curl", "-sS", "--max-time", str(int(timeout)), url],
+                capture_output=True, text=True, timeout=timeout + 5,
+            )
+            if completed.returncode == 0 and completed.stdout.strip():
+                text = completed.stdout
+        except Exception as exc:  # noqa: BLE001
+            last_error = last_error or exc
     if text is None:
         raise last_error or RuntimeError("FRED 不可达")
     reader = csv.reader(io.StringIO(text))
