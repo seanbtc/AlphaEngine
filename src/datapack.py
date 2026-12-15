@@ -351,7 +351,7 @@ def format_datapack_context(datapack: dict | None) -> str:
         def part(key: str) -> str:
             item = items.get(key) or {}
             if item.get("value") is None:
-                return ""
+                return "—"
             text = f"{item.get('display', '—')}"
             if item.get("z") is not None:
                 text += f" (Z {float(item['z']):+.2f})"

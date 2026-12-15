@@ -86,7 +86,7 @@ _PROMPT_BASE = """你是一位资深的加密货币链上数据分析师。你�
 - 宏观 DXY / US10Y / 实际利率 / 2s10s / SPX / VIX: 判断美元流动性与风险偏好；流动性收紧/实际利率上行通常压制估值。
 - 稳定币 7d/30d: 场内存量资金扩张/收缩；持续收缩时，即使链上便宜也应降低置信度。
 - 链上活动 Z90 (哈希/手续费/交易数/活跃地址): 辅助判断网络活跃度与周期位置。
-- 数据质量: 覆盖率、过期、缺失会显式标注。覆盖率 <0.6 或关键数据过期时，valuation_confidence 最多 medium；覆盖率 <0.4 时最多 low。
+- 数据质量: 覆盖率、过期、缺失会显式标注。覆盖率 <0.75 或缺失 ≥5 项或过期 ≥4 项时，valuation_confidence 最多 medium；覆盖率 <0.4 时最多 low。
 - 这些只是辅助证据，**不能单独决定 valuation**；与推文/链上证据冲突时，在 valuation_evidence 说明为何不采纳。
 - 估值尺度是 1–2 年，不是 30 天；不要用短期 forecast 替代 valuation。
 
@@ -886,9 +886,10 @@ class Analyzer:
         stale = quality.get("stale") or []
         rank = {"low": 0, "medium": 1, "high": 2}
         cap = 2
+        missing = quality.get("missing") or []
         if coverage < 0.40:
             cap = 0
-        elif coverage < 0.60 or len(stale) >= 4:
+        elif coverage < 0.75 or len(stale) >= 4 or len(missing) >= 5:
             cap = 1
         current = result.get("valuation_confidence")
         current_rank = rank.get(current, 1)
@@ -900,7 +901,9 @@ class Analyzer:
                 "reason": "datapack_quality",
                 "coverage": round(coverage, 4),
                 "stale_count": len(stale),
+                "missing_count": len(missing),
                 "stale": list(stale[:8]),
+                "missing": list(missing[:8]),
                 "from": current,
                 "to": updated["valuation_confidence"],
             }
