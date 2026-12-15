@@ -532,7 +532,9 @@ class Knowledge:
                        temperature: float = None,
                        forecast: dict = None, source_type_counts: dict = None,
                        cross_check: dict = None, valuation_label: str = None,
-                       onchain: dict = None):
+                       onchain: dict = None, datapack: dict = None,
+                       data_coverage: float = None, disconfirming: list = None,
+                       confidence_reason: str = None, confidence_downgrade: dict = None):
         """记录一条预测 (valuation = 本轮 AI 估值 0~1)。
 
         追溯字段: prompt_hash 可选 (缺省取 analyzer.prompt_hash, 再回退模块常量
@@ -592,6 +594,20 @@ class Knowledge:
             entry["cross_check"] = cross_check
         if isinstance(onchain, dict) and onchain:
             entry["onchain_context"] = onchain
+        if isinstance(datapack, dict) and datapack:
+            entry["datapack"] = datapack
+        if data_coverage is not None:
+            try:
+                entry["data_coverage"] = round(float(data_coverage), 4)
+            except (TypeError, ValueError):
+                pass
+        if isinstance(disconfirming, list) and disconfirming:
+            entry["disconfirming"] = [str(item)[:200] for item in disconfirming[:5]]
+        reason = str(confidence_reason or "").strip()
+        if reason:
+            entry["confidence_reason"] = reason[:300]
+        if isinstance(confidence_downgrade, dict) and confidence_downgrade:
+            entry["confidence_downgrade"] = confidence_downgrade
         self._append_jsonl(self.prediction_log_file, entry)
 
     def _prediction_id(self, pred: dict) -> str:

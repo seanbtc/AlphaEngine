@@ -31,6 +31,7 @@ from src.cycle_context import build_cycle_context
 from src.datafeed import DataFeed
 from src.market_reference import collect_market_reference
 from src.onchain_context import collect_onchain_context, summarize_for_state
+from src.datapack import collect_datapack, summarize_datapack
 from src.notify import DingTalk
 from src.scorecard import build_scorecard
 from src.thesis import (adopt_thesis, append_event as append_thesis_event,
@@ -327,6 +328,14 @@ def build_market_state(components: dict, price: float = None,
                 state["onchain"] = onchain
         except Exception as exc:
             print(f"[Onchain] 链上上下文构建失败 (不影响本轮): {exc}")
+    # 定量数据包：衍生品/宏观/稳定币/链上活动补充；只读，过期/缺失由质量块标注
+    datapack_cfg = (components.get("cfg") or {}).get("datapack") or {}
+    if datapack_cfg.get("enabled", False):
+        try:
+            state["datapack"] = collect_datapack(
+                datapack_cfg, now=datetime.now(timezone.utc))
+        except Exception as exc:
+            print(f"[DataPack] 定量数据包构建失败 (不影响本轮): {exc}")
     # 周期定位与历史类比 (日线, 纯数据): 辅助 AI 校准估值; 失败不阻塞主流程
     cycle_cfg = (components.get("cfg") or {}).get("cycle_context") or {}
     if cycle_cfg.get("enabled", False):
@@ -1218,6 +1227,11 @@ def run_cycle(components: dict) -> bool:
                 cross_check=analysis.get("cross_check"),
                 valuation_label=label,
                 onchain=summarize_for_state((market_state or {}).get("onchain")),
+                datapack=summarize_datapack((market_state or {}).get("datapack")),
+                data_coverage=analysis.get("data_coverage"),
+                disconfirming=analysis.get("disconfirming"),
+                confidence_reason=analysis.get("confidence_reason"),
+                confidence_downgrade=analysis.get("confidence_downgrade"),
             )
 
             has_analysis = True
