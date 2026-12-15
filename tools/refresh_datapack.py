@@ -131,10 +131,19 @@ def stablecoin_metrics(payload) -> dict:
 
 
 def fred_series_last(series_id: str, timeout: float = 30.0) -> float | None:
-    text = _get_text(
-        f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}",
-        timeout=timeout,
-    )
+    text = None
+    last_error = None
+    for scheme in ("https", "http"):
+        try:
+            text = _get_text(
+                f"{scheme}://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}",
+                timeout=timeout,
+            )
+            break
+        except Exception as exc:  # noqa: BLE001 - 依次尝试 HTTPS/HTTP
+            last_error = exc
+    if text is None:
+        raise last_error or RuntimeError("FRED 不可达")
     reader = csv.reader(io.StringIO(text))
     last = None
     for row in reader:
