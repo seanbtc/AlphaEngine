@@ -130,7 +130,7 @@ def stablecoin_metrics(payload) -> dict:
     }
 
 
-def fred_series_last(series_id: str, timeout: float = 15.0) -> float | None:
+def fred_series_last(series_id: str, timeout: float = 30.0) -> float | None:
     text = _get_text(
         f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={series_id}",
         timeout=timeout,
