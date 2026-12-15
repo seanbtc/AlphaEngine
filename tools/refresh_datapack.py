@@ -25,7 +25,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "data" / "datapack_live.json"
-UA = "AlphaEngine/1.0 (+datapack)"
+UA = "Mozilla/5.0 (compatible; AlphaEngine/1.0; +datapack)"
 
 
 def _now_iso() -> str:
