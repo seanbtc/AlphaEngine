@@ -68,3 +68,12 @@ def test_legacy_label_normalized_on_load(tmp_path):
     loaded = sm.load()
     assert loaded["valuation"]["label"] == "低估"
     assert loaded["valuation"]["state"] == "低估"
+
+
+def test_set_valuation_persists_data_coverage(tmp_path):
+    sm = StateManager(str(tmp_path), "state.json")
+    sm.load()
+    sm.set_valuation(0.16, confidence="medium", evidence="x", data_coverage=0.6111)
+    sm.save()
+    persisted = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
+    assert persisted["valuation"]["data_coverage"] == 0.6111

@@ -608,6 +608,7 @@ def run_backfill(components: dict, force: bool = False) -> bool:
             "risks": analysis.get("risks", []),
             "meta": meta,
             "forecast": analysis.get("forecast"),
+            "data_coverage": analysis.get("data_coverage"),
         })
 
         sm.update_runtime()
@@ -623,7 +624,8 @@ def run_backfill(components: dict, force: bool = False) -> bool:
     final_valuation = rc["valuation"]
     sm.set_valuation(final_valuation,
                      confidence=rc.get("conf", "low"),
-                     evidence=rc.get("evidence", ""))
+                     evidence=rc.get("evidence", ""),
+                     data_coverage=rc.get("data_coverage"))
     print(f"[Backfill] 估值设为 {describe(final_valuation)} "
           f"(置信={rc.get('conf', 'low')})")
 
@@ -796,7 +798,8 @@ def run_first_analysis(components: dict, max_samples: int = 100) -> bool:
     valuation = round(float(last_analysis["valuation"]), 4)
     conf = last_analysis.get("valuation_confidence", "low")
     evidence_text = last_analysis.get("valuation_evidence", "")
-    sm.set_valuation(valuation, confidence=conf, evidence=evidence_text)
+    sm.set_valuation(valuation, confidence=conf, evidence=evidence_text,
+                     data_coverage=last_analysis.get("data_coverage"))
     print(f"[首次分析] 估值定位为 {describe(valuation)} (置信={conf})")
 
     # 5. 发编号帖子 (钉钉 + Promo)
@@ -1196,7 +1199,8 @@ def run_cycle(components: dict) -> bool:
             # 5. 写入估值 (AI 直接输出, 无平滑/无确认/无状态机)
             print("\n--- Valuation ---")
             previous = sm.get_valuation()
-            sm.set_valuation(valuation, confidence=conf, evidence=valuation_evidence)
+            sm.set_valuation(valuation, confidence=conf, evidence=valuation_evidence,
+                             data_coverage=analysis.get("data_coverage"))
             try:
                 memory.append_valuation({
                     "date": datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z",

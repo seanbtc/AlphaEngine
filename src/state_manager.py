@@ -274,7 +274,7 @@ class StateManager:
         self.save()
 
     def set_valuation(self, value, *, confidence: str = "low", evidence: str = "",
-                      updated_at: str = "") -> dict:
+                      updated_at: str = "", data_coverage: float | None = None) -> dict:
         """写入新估值 (0~1): 记录 previous/label/changes 并置脏 (不落盘).
 
         非法估值直接抛 ValueError (调用方必须先校验) —— 不静默写入脏值。
@@ -295,6 +295,13 @@ class StateManager:
         block["confidence"] = conf
         block["evidence"] = str(evidence or "")[:300]
         block["updated_at"] = updated_at or _utc_iso()
+        if data_coverage is not None:
+            try:
+                coverage = float(data_coverage)
+                if 0.0 <= coverage <= 1.0:
+                    block["data_coverage"] = round(coverage, 4)
+            except (TypeError, ValueError):
+                pass
         if is_valid(previous) and float(previous) != float(value):
             block["changes"] = int(block.get("changes", 0) or 0) + 1
         self._state = state
