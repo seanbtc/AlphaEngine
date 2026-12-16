@@ -295,13 +295,16 @@ class StateManager:
         block["confidence"] = conf
         block["evidence"] = str(evidence or "")[:300]
         block["updated_at"] = updated_at or _utc_iso()
-        if data_coverage is not None:
+        # 覆盖率必须与本次估值同步刷新：缺失/非法时显式清空，禁止残留上一轮覆盖率绕过闸门。
+        coverage_value = None
+        if data_coverage is not None and not isinstance(data_coverage, bool):
             try:
-                coverage = float(data_coverage)
-                if 0.0 <= coverage <= 1.0:
-                    block["data_coverage"] = round(coverage, 4)
+                candidate = float(data_coverage)
+                if 0.0 <= candidate <= 1.0:
+                    coverage_value = round(candidate, 4)
             except (TypeError, ValueError):
-                pass
+                coverage_value = None
+        block["data_coverage"] = coverage_value
         if is_valid(previous) and float(previous) != float(value):
             block["changes"] = int(block.get("changes", 0) or 0) + 1
         self._state = state

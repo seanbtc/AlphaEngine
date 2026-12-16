@@ -77,3 +77,14 @@ def test_set_valuation_persists_data_coverage(tmp_path):
     sm.save()
     persisted = json.loads((tmp_path / "state.json").read_text(encoding="utf-8"))
     assert persisted["valuation"]["data_coverage"] == 0.6111
+
+
+def test_set_valuation_clears_stale_data_coverage(tmp_path):
+    sm = StateManager(str(tmp_path), "state.json")
+    sm.load()
+    sm.set_valuation(0.16, data_coverage=0.6111)
+    sm.set_valuation(0.10, data_coverage=None)
+    assert sm.load()["valuation"].get("data_coverage") is None
+    sm.set_valuation(0.16, data_coverage=0.6111)
+    sm.set_valuation(0.11, data_coverage=1.5)
+    assert sm.load()["valuation"].get("data_coverage") is None
