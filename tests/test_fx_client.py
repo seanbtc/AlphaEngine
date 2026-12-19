@@ -242,6 +242,24 @@ def test_client_exception_isolation_returns_empty(monkeypatch, capsys,
         assert "[FxClient]" in out
 
 
+def test_client_retries_transient_404_500(monkeypatch, capsys):
+    calls = []
+
+    def fake_get(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            return _Resp(500)
+        if len(calls) == 2:
+            return _Resp(404)
+        return _Resp(200, {"code": 200, "results": [_status()]})
+
+    monkeypatch.setattr("src.fx_client.requests.get", fake_get)
+    got = FxClient({"retries": 2, "retry_delay_seconds": 0}).fetch_user_timeline("glassnode")
+    assert len(got) == 1
+    assert len(calls) == 3
+    assert "[FxClient]" in capsys.readouterr().out
+
+
 def test_client_204_returns_empty_without_error(monkeypatch, capsys):
     monkeypatch.setattr("src.fx_client.requests.get",
                         lambda *a, **k: _Resp(204))

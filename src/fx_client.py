@@ -18,6 +18,7 @@
 """
 import math
 import re
+import time
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.parse import quote
@@ -291,31 +292,56 @@ class FxClient:
         ua = str(cfg.get("user_agent") or DEFAULT_USER_AGENT).strip()
         self.user_agent = ua or DEFAULT_USER_AGENT
         self.timeout = _coerce_timeout(cfg.get("timeout_seconds"), 20.0)
+        try:
+            retries = int(cfg.get("retries", 2))
+        except (TypeError, ValueError, OverflowError):
+            retries = 2
+        self.retries = max(0, min(5, retries))
+        try:
+            delay = float(cfg.get("retry_delay_seconds", 0.4))
+        except (TypeError, ValueError, OverflowError):
+            delay = 0.4
+        self.retry_delay = max(0.0, min(5.0, delay if math.isfinite(delay) else 0.4))
         self.retweet_whitelist = {str(h).lower() for h in (retweet_whitelist or [])}
 
     def _get_json(self, url, params):
-        """GET + JSON 解析; 任何异常/非 200 打印 [FxClient] 并返回 None (204 -> None)."""
+        """GET + JSON 解析; 任何异常/非 200 打印 [FxClient] 并返回 None (204 -> None).
+
+        fxtwitter 边缘节点偶发 404/5xx（同一请求重试可 200），对可重试状态做有限重试。
+        """
         headers = {"User-Agent": self.user_agent, "Accept": "application/json"}
-        try:
-            resp = requests.get(url, params=params, headers=headers,
-                                timeout=self.timeout)
-        except Exception as exc:
-            print(f"[FxClient] 请求异常 {type(exc).__name__}: {str(exc)[:160]}")
-            return None
-        if resp.status_code == 204:
-            return None  # since 之后无新帖, 正常空结果
-        if resp.status_code != 200:
-            print(f"[FxClient] HTTP {resp.status_code}: {url}")
-            return None
-        try:
-            payload = resp.json()
-        except Exception as exc:
-            print(f"[FxClient] JSON 解析失败 {type(exc).__name__}: {str(exc)[:120]}")
-            return None
-        if not isinstance(payload, dict):
-            print(f"[FxClient] 响应结构异常: 顶层为 {type(payload).__name__}")
-            return None
-        return payload
+        retry_codes = {404, 429, 500, 502, 503, 504}
+        attempts = self.retries + 1
+        for attempt in range(attempts):
+            try:
+                resp = requests.get(url, params=params, headers=headers,
+                                    timeout=self.timeout)
+            except Exception as exc:
+                print(f"[FxClient] 请求异常 {type(exc).__name__}: {str(exc)[:160]}")
+                if attempt < attempts - 1 and self.retry_delay > 0:
+                    time.sleep(self.retry_delay)
+                if attempt < attempts - 1:
+                    continue
+                return None
+            if resp.status_code == 204:
+                return None  # since 之后无新帖, 正常空结果
+            if resp.status_code != 200:
+                print(f"[FxClient] HTTP {resp.status_code}: {url}")
+                if resp.status_code in retry_codes and attempt < attempts - 1:
+                    if self.retry_delay > 0:
+                        time.sleep(self.retry_delay)
+                    continue
+                return None
+            try:
+                payload = resp.json()
+            except Exception as exc:
+                print(f"[FxClient] JSON 解析失败 {type(exc).__name__}: {str(exc)[:120]}")
+                return None
+            if not isinstance(payload, dict):
+                print(f"[FxClient] 响应结构异常: 顶层为 {type(payload).__name__}")
+                return None
+            return payload
+        return None
 
     def _extract(self, payload, source: str) -> list:
         code = payload.get("code")
