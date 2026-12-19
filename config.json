@@ -56,7 +56,7 @@
       "enabled": true,
       "mode": "always",
       "max_tweets": 20,
-      "with_replies": false,
+      "with_replies": true,
       "timeout_seconds": 20
     },
     "keywords": []
