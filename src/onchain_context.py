@@ -28,6 +28,87 @@ _FLOAT_FIELDS = (
     "price_to_sma200", "sma200_slope_30d",
 )
 
+# 自算投降指数（透明 proxy，0–100，越高越接近投降/卖方耗尽）。
+# 权重合计 100；缺失项按可用权重归一，不引入未来数据。
+CAPITULATION_WEIGHTS = {
+    "mvrv_z": 25,
+    "nupl": 20,
+    "supply_profit_pct": 20,
+    "price_to_sma200": 15,
+    "sth_sopr": 10,
+    "profit_rsi30": 10,
+}
+
+
+def _clamp01(value: float) -> float:
+    return max(0.0, min(1.0, value))
+
+
+def compute_capitulation_index(metrics: dict | None) -> dict[str, Any]:
+    """基于当前链上原始指标的透明投降压力代理（0–100）。
+
+    仅作为 AI 评审的辅助数据，不直接改 valuation，不作硬闸门。
+    每个组件映射为 0–1（越 1 越接近投降），按固定权重合成并按可用项归一。
+    """
+    m = metrics or {}
+
+    def _value(key: str) -> float | None:
+        raw = m.get(key)
+        if raw is None:
+            return None
+        value = _num(raw)
+        return value
+
+    components: dict[str, float] = {}
+    details: dict[str, dict[str, float | None]] = {}
+
+    def add(name: str, raw_value: float | None, score: float | None, weight: int) -> None:
+        if raw_value is None or score is None or not math.isfinite(score):
+            return
+        components[name] = round(score * weight, 4)
+        details[name] = {"weight": float(weight), "raw": round(raw_value, 6),
+                         "score": round(score, 4)}
+
+    mvrv_z = _value("mvrv_z")
+    if mvrv_z is not None:
+        add("mvrv_z", mvrv_z, _clamp01((1.0 - mvrv_z) / 2.0), 25)
+    nupl = _value("nupl")
+    if nupl is not None:
+        add("nupl", nupl, _clamp01((0.1 - nupl) / 0.3), 20)
+    supply_profit = _value("supply_profit_pct")
+    if supply_profit is not None:
+        add("supply_profit_pct", supply_profit,
+            _clamp01((70.0 - supply_profit) / 50.0), 20)
+    price_to_sma = _value("price_to_sma200")
+    if price_to_sma is not None:
+        add("price_to_sma200", price_to_sma, _clamp01(-price_to_sma / 0.35), 15)
+    sth_sopr = _value("sth_sopr")
+    if sth_sopr is not None:
+        add("sth_sopr", sth_sopr, _clamp01((1.0 - sth_sopr) / 0.10), 10)
+    profit_rsi = _value("profit_rsi30")
+    if profit_rsi is not None:
+        add("profit_rsi30", profit_rsi, _clamp01((55.0 - profit_rsi) / 25.0), 10)
+
+    available_weight = sum(float(details[name]["weight"]) for name in details)
+    if available_weight <= 0:
+        return {"index": None, "label": "", "components": {}}
+    weighted = sum(components[name] for name in components)
+    index = round(100.0 * weighted / available_weight, 2)
+    if index >= 80:
+        label = "极高"
+    elif index >= 60:
+        label = "高"
+    elif index >= 40:
+        label = "中等"
+    else:
+        label = "低"
+    return {
+        "index": index,
+        "label": label,
+        "weight_used": int(round(available_weight)),
+        "components": details,
+    }
+
 
 def _num(value) -> float | None:
     try:
@@ -81,6 +162,7 @@ def load_onchain_context(cfg: dict | None = None, *, now: datetime | None = None
     current = now or datetime.now(timezone.utc)
     age_hours = max(0.0, (current - as_of).total_seconds() / 3600.0)
     metrics = {field: _num(row.get(field)) for field in _FLOAT_FIELDS}
+    capitulation = compute_capitulation_index(metrics)
     score = metrics.get("onchain_score")
     regime = str(row.get("regime") or "").strip().upper()
     return {
@@ -91,6 +173,9 @@ def load_onchain_context(cfg: dict | None = None, *, now: datetime | None = None
         "stale": age_hours > stale_hours,
         "source": str(path),
         "metrics": metrics,
+        "capitulation_index": capitulation.get("index"),
+        "capitulation_label": capitulation.get("label") or "",
+        "capitulation_components": capitulation.get("components") or {},
         "score": score,
         "regime": regime,
         "goldilocks": _bool(row.get("goldilocks")),
@@ -156,9 +241,19 @@ def format_onchain_context(context: dict | None) -> str:
         f"- 盈利供应 RSI30: {_fmt('profit_rsi30', 3)} | STH-SOPR 30日偏离: {_pct('sth_sopr_dev30')} | "
         f"STH-SOPR z30: {_fmt('sth_sopr_z30', 3)} | NUPL 30日波动: {_fmt('nupl_vol30', 3)}",
         f"- 价格/200MA 偏离: {_pct('price_to_sma200')}",
-        "- 说明：以上为原始或透明派生指标；本块不提供综合评分/regime/Goldilocks/权重，"
-        "由 AI 结合推文与外部参考独立判断。",
     ]
+    cap_index = context.get("capitulation_index")
+    if cap_index is not None:
+        lines.append(
+            f"- 投降指数（自算 proxy，0–100，越高越接近投降/卖方耗尽）: "
+            f"{float(cap_index):.1f} · {context.get('capitulation_label') or '—'}"
+            "（权重：MVRV-Z 25 / NUPL 20 / 盈利供应 20 / 200MA偏离 15 / "
+            "STH-SOPR 10 / 盈利RSI30 10；缺失项按可用权重归一；仅辅助参考）"
+        )
+    lines.append(
+        "- 说明：以上为原始或透明派生指标与自算投降 proxy；本块不提供研究综合评分/regime/Goldilocks 标签，"
+        "由 AI 结合推文与外部参考独立判断（投降指数不直接决定估值/不作用于交易闸门）。"
+    )
     if context.get("prompt_include_scores"):
         gold = "是" if context.get("goldilocks") else "否"
         lines.append(
@@ -177,6 +272,8 @@ def summarize_for_state(context: dict | None) -> dict:
         "available": True,
         "as_of": context.get("as_of"),
         "stale": bool(context.get("stale")),
+        "capitulation_index": context.get("capitulation_index"),
+        "capitulation_label": context.get("capitulation_label"),
         "regime": context.get("regime"),
         "score": context.get("score"),
         "score_band": context.get("score_band"),

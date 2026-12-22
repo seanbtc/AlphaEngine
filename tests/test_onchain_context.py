@@ -100,6 +100,8 @@ def test_format_context_and_summary(tmp_path):
     assert "链上分数" not in text
     assert "GOLDILOCKS" not in text
     assert "Goldilocks: " not in text
+    assert "投降指数" in text
+    assert "0.0 · 低" in text
     assert format_onchain_context(None) == ""
     assert format_onchain_context({"available": False}) == ""
 
@@ -107,6 +109,38 @@ def test_format_context_and_summary(tmp_path):
     assert summary["available"] is True
     assert summary["score"] == pytest.approx(0.40)
     assert summary["goldilocks"] is True
+    assert summary["capitulation_index"] == pytest.approx(0.0)
+    assert summary["capitulation_label"] == "低"
+
+
+def test_capitulation_index_weighted_components_and_renormalize(tmp_path):
+    path = tmp_path / "x.csv.gz"
+    high = _row(
+        "2024-01-02",
+        mvrv_z="-0.5",
+        nupl="-0.1",
+        supply_profit_pct="40",
+        price_to_sma200="-0.35",
+        sth_sopr="0.99",
+        profit_rsi30="40",
+    )
+    _write_csv(path, [high])
+    ctx = load_onchain_context({"source_path": str(path)},
+                               now=datetime(2024, 1, 2, tzinfo=timezone.utc))
+    expected = (
+        0.75 * 25 + (0.2 / 0.3) * 20 + 0.6 * 20 + 1.0 * 15 + 0.1 * 10 + 0.6 * 10
+    )
+    assert ctx["capitulation_index"] == pytest.approx(round(expected, 2))
+    assert ctx["capitulation_label"] == "高"
+    assert sum(item["weight"] for item in ctx["capitulation_components"].values()) == 100
+
+    partial = _row("2024-01-02", mvrv_z="-0.5", nupl="", supply_profit_pct="",
+                   price_to_sma200="", sth_sopr="", profit_rsi30="")
+    _write_csv(path, [partial])
+    ctx2 = load_onchain_context({"source_path": str(path)},
+                                now=datetime(2024, 1, 2, tzinfo=timezone.utc))
+    assert ctx2["capitulation_index"] == pytest.approx(75.0)
+    assert ctx2["capitulation_components"]["mvrv_z"]["weight"] == 25.0
 
 
 def test_format_context_can_include_research_labels(tmp_path):
