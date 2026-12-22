@@ -254,6 +254,12 @@ def format_onchain_context(context: dict | None) -> str:
         "- 说明：以上为原始或透明派生指标与自算投降 proxy；本块不提供研究综合评分/regime/Goldilocks 标签，"
         "由 AI 结合推文与外部参考独立判断（投降指数不直接决定估值/不作用于交易闸门）。"
     )
+    if cap_index is not None:
+        lines.append(
+            "- 投降指数历史解读：≥80 极端投降（历史多接近周期底）；60–80 高位压力"
+            "（可能钝化或二次探底）；40–60 中等；<40 低。不同平台口径不可直接比较，"
+            "高分表示卖方接近耗尽但不代表立即反转。"
+        )
     if context.get("prompt_include_scores"):
         gold = "是" if context.get("goldilocks") else "否"
         lines.append(
