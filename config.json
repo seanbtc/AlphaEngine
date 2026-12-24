@@ -75,6 +75,21 @@
       "quality_drop_persistence": 3
     }
   },
+  "knowledge_post": {
+    "_note": "每日交易认知推文（cron 每天 09:00 北京时间执行 python3 -m src.knowledge_post --once）：AI 将主题库中的概念写成短推文（250-400 字），走 Promo alpha_post 推送到 Web/已配置平台；独立 state 每日幂等；AI 失败用主题库 seed/takeaway 兜底。",
+    "enabled": true,
+    "purpose": "knowledge",
+    "temperature": 0.7,
+    "max_tokens": 1200,
+    "timeout_seconds": 120,
+    "max_body_chars": 420,
+    "max_content_chars": 520,
+    "state_file": "knowledge_post_state.json",
+    "ai_retries": 1,
+    "ai_retry_delay_seconds": 3,
+    "publish_retries": 2,
+    "publish_retry_delay_seconds": 5
+  },
   "datafeed": {
     "_note": "DataFeed 服务基址 (本机服务, 默认 9550)。实时价走 GET /price?symbol=BTCUSDT; 日线均线走上 GET /klines?symbol=BTCUSDT&interval=1d&limit=N (Binance U 本位)。strict_stale_price=true 时 stale 价格视为不可用 (默认仍采用并告警)。",
     "enabled": true,
