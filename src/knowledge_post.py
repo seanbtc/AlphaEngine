@@ -84,6 +84,8 @@ def _default_state() -> dict[str, Any]:
         "topic_index": 0,
         "last_post_date": "",
         "last_posted_at": "",
+        "last_dingtalk_date": "",
+        "last_dingtalk_at": "",
         "history": [],
     }
 
@@ -250,6 +252,48 @@ def _apply_term_replacements(text: str, promo_cfg: dict) -> str:
     return result if result.strip() else text
 
 
+def _build_dingtalk_sender(cfg: dict):
+    """按现有 DingTalk 凭证优先级构建发送函数；未配置时返回 None。"""
+    from src.notify import DingTalk
+
+    notifier = DingTalk(cfg.get("dingtalk") or {})
+    if not notifier.enabled or not notifier.webhook:
+        return None
+    return notifier.send
+
+
+def _send_dingtalk(
+    cfg: dict,
+    content: str,
+    *,
+    send_fn: Callable[[str], bool] | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+) -> bool:
+    """推送每日认知到钉钉；失败仅日志，不影响已发布推文。"""
+    kcfg = cfg.get("knowledge_post") or {}
+    if not bool(kcfg.get("dingtalk_enabled", True)):
+        return False
+    sender = send_fn
+    if sender is None:
+        sender = _build_dingtalk_sender(cfg)
+        if sender is None:
+            print("[KnowledgePost] 钉钉未配置 webhook，跳过推送")
+            return False
+    retries = max(0, min(3, int(kcfg.get("dingtalk_retries", 1) or 0)))
+    delay = max(0.0, float(kcfg.get("dingtalk_retry_delay_seconds", 5) or 0))
+    for attempt in range(retries + 1):
+        try:
+            if sender(content):
+                print("[KnowledgePost] 钉钉推送成功")
+                return True
+        except Exception as exc:  # noqa: BLE001 - 钉钉失败不阻塞主流程
+            print(f"[KnowledgePost] 钉钉推送异常: {type(exc).__name__}: {exc}")
+        if attempt < retries and delay > 0:
+            sleep_fn(delay)
+    print("[KnowledgePost] 钉钉推送失败（不影响已发布推文）")
+    return False
+
+
 def _push_promo_event(record: dict) -> bool:
     """与 src.alpha._push_promo_event 同语义（独立实现，便于 cron 单跑）。"""
     import requests
@@ -309,6 +353,7 @@ def run_once(
     client: Any = None,
     topics: list[dict] | None = None,
     push_fn: Callable[[dict], bool] | None = None,
+    dingtalk_send_fn: Callable[[str], bool] | None = None,
     state_path: str | None = None,
     data_dir: str | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -377,8 +422,21 @@ def run_once(
         "posted_at": state["last_posted_at"],
     })
     state["history"] = history[-60:]
+    # 先落盘公开推文状态，避免钉钉网络耗时/失败导致重复发帖
     _save_state(state_path, state)
     print(f"[KnowledgePost] 已推送 No.{next_no} | {topic.get('title')} | 来源={source} | 字数={len(content)} | 日期={today}")
+
+    dingtalk_sent = False
+    if not force and str(state.get("last_dingtalk_date") or "") == today:
+        pass
+    else:
+        dingtalk_sent = _send_dingtalk(
+            cfg, content, send_fn=dingtalk_send_fn, sleep_fn=sleep_fn)
+        if dingtalk_sent:
+            state["last_dingtalk_date"] = today
+            state["last_dingtalk_at"] = _utc_iso(timestamp)
+            _save_state(state_path, state)
+
     return {
         "status": "posted",
         "date": today,
@@ -388,6 +446,7 @@ def run_once(
         "source": source,
         "chars": len(content),
         "content": content,
+        "dingtalk_sent": dingtalk_sent,
     }
 
 

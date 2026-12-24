@@ -48,6 +48,7 @@ def _cfg(tmp_path, **overrides):
             "max_body_chars": 420,
             "max_content_chars": 520,
             "publish_retries": 0,
+            "dingtalk_enabled": False,
         },
     }
     cfg["knowledge_post"].update(overrides.get("knowledge_post", {}))
@@ -93,18 +94,21 @@ def test_daily_posts_once_and_rotates_topic(tmp_path):
 
 
 def test_dry_run_does_not_publish_or_write_state(tmp_path):
-    cfg = _cfg(tmp_path)
+    cfg = _cfg(tmp_path, knowledge_post={"dingtalk_enabled": True})
     pushed = []
+    dingtalk = []
     res = run_once(
         cfg,
         now=datetime(2026, 12, 24, 1, 0, tzinfo=timezone.utc),
         dry_run=True,
         client=FakeClient(),
         push_fn=lambda rec: pushed.append(rec) or True,
+        dingtalk_send_fn=lambda content: dingtalk.append(content) or True,
     )
     assert res["status"] == "dry_run"
     assert res["content"].startswith("交易认知 No.1 |")
     assert pushed == []
+    assert dingtalk == []
     assert not (Path(tmp_path) / "knowledge_post_state.json").exists()
 
 
@@ -136,6 +140,64 @@ def test_publish_failure_does_not_advance_state(tmp_path):
     state = _load_state(str(Path(tmp_path) / "knowledge_post_state.json"))
     assert state["count"] == 0
     assert state["last_post_date"] == ""
+
+
+def test_dingtalk_pushed_and_recorded(tmp_path):
+    cfg = _cfg(tmp_path, knowledge_post={"dingtalk_enabled": True, "dingtalk_retries": 0})
+    dingtalk = []
+    now = datetime(2026, 12, 24, 1, 0, tzinfo=timezone.utc)
+    res = run_once(cfg, now=now, client=FakeClient(),
+                   push_fn=lambda rec: True,
+                   dingtalk_send_fn=lambda content: dingtalk.append(content) or True)
+    assert res["status"] == "posted"
+    assert res["dingtalk_sent"] is True
+    assert dingtalk == [res["content"]]
+    state = _load_state(str(Path(tmp_path) / "knowledge_post_state.json"))
+    assert state["last_dingtalk_date"] == "2026-12-24"
+    assert state["last_dingtalk_at"] == "2026-12-24T01:00:00Z"
+
+
+def test_dingtalk_failure_does_not_affect_post_or_repeat(tmp_path):
+    cfg = _cfg(tmp_path, knowledge_post={"dingtalk_enabled": True, "dingtalk_retries": 0})
+    pushed = []
+    dingtalk = []
+    now = datetime(2026, 12, 24, 1, 0, tzinfo=timezone.utc)
+    res = run_once(cfg, now=now, client=FakeClient(),
+                   push_fn=lambda rec: pushed.append(rec) or True,
+                   dingtalk_send_fn=lambda content: dingtalk.append(content) or False)
+    assert res["status"] == "posted"
+    assert res["dingtalk_sent"] is False
+    assert len(pushed) == 1
+    assert len(dingtalk) == 1
+    state = _load_state(str(Path(tmp_path) / "knowledge_post_state.json"))
+    assert state["count"] == 1
+    assert state["last_post_date"] == "2026-12-24"
+    assert state["last_dingtalk_date"] == ""
+    res2 = run_once(cfg, now=now, client=FakeClient(),
+                    push_fn=lambda rec: pushed.append(rec) or True,
+                    dingtalk_send_fn=lambda content: dingtalk.append(content) or True)
+    assert res2["status"] == "skipped"
+    assert len(pushed) == 1
+    assert len(dingtalk) == 1
+
+
+def test_dingtalk_retry_then_success(tmp_path):
+    cfg = _cfg(tmp_path, knowledge_post={
+        "dingtalk_enabled": True, "dingtalk_retries": 1,
+        "dingtalk_retry_delay_seconds": 0,
+    })
+    calls = []
+
+    def sender(content):
+        calls.append(content)
+        return len(calls) == 2
+
+    res = run_once(cfg, now=datetime(2026, 12, 24, 1, 0, tzinfo=timezone.utc),
+                   client=FakeClient(), push_fn=lambda rec: True,
+                   dingtalk_send_fn=sender)
+    assert res["status"] == "posted"
+    assert res["dingtalk_sent"] is True
+    assert len(calls) == 2
 
 
 def test_force_republishes_same_day(tmp_path):
