@@ -70,3 +70,45 @@ def test_percentile_requires_enough_history():
     now = datetime(2026, 12, 15, tzinfo=timezone.utc)
     series = [("2026-12-01", 1.0), ("2026-12-02", 2.0)]
     assert datapack.percentile(series, 1.5, now) is None
+
+
+def test_live_per_key_observation_date_marks_stale(tmp_path):
+    live_file = tmp_path / "live.json"
+    live_file.write_text(json.dumps({
+        "as_of": "2026-12-26T00:00:00Z",
+        "macro": {
+            "dxy_chg20": {"value": -1.2, "as_of": "2026-12-01"},
+            "spx_ret20": {"value": 2.5, "as_of": "2026-12-24"},
+        },
+    }), encoding="utf-8")
+    data = datapack.collect_datapack(
+        {"factor_dir": str(tmp_path / "missing"), "live_file": str(live_file)},
+        now=datetime(2026, 12, 26, 12, tzinfo=timezone.utc),
+    )
+    dxy = data["blocks"]["macro"]["dxy_chg20"]
+    spx = data["blocks"]["macro"]["spx_ret20"]
+    assert dxy["source"] == "live"
+    assert dxy["as_of"] == "2026-12-01"
+    assert dxy["age_days"] > 12
+    assert "macro.dxy_chg20" in data["quality"]["stale"]
+    assert spx["source"] == "live"
+    assert spx["as_of"] == "2026-12-24"
+    assert "macro.spx_ret20" not in data["quality"]["stale"]
+    assert data["quality"]["fresh"] == 1
+
+
+def test_live_per_key_old_date_not_rejected_by_file_age(tmp_path):
+    """实时文件很新，但逐项观测日远超 spec.stale_days：保留值以便标 stale，而不是伪装成缺数据。"""
+    live_file = tmp_path / "live.json"
+    live_file.write_text(json.dumps({
+        "as_of": "2026-12-26T00:00:00Z",
+        "onchain_supplement": {"hash_z90": {"value": 1.5, "as_of": "2026-11-01"}},
+    }), encoding="utf-8")
+    data = datapack.collect_datapack(
+        {"factor_dir": str(tmp_path / "missing"), "live_file": str(live_file)},
+        now=datetime(2026, 12, 26, 12, tzinfo=timezone.utc),
+    )
+    item = data["blocks"]["onchain_supplement"]["hash_z90"]
+    assert item["value"] == 1.5
+    assert item["source"] == "live"
+    assert "onchain_supplement.hash_z90" in data["quality"]["stale"]

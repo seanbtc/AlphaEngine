@@ -46,9 +46,10 @@ _SPECS: tuple[dict[str, Any], ...] = (
      "label": "基差", "unit": "bps", "scale": 1.0,
      "z_file": "dv_basis_z30.csv.gz", "stale_days": 2},
     # 宏观 / 流动性
+    # DTWEXBGS（FRED H.10）周更且周末有发布滞后，12 天内视为新鲜；超过则标 stale
     {"block": "macro", "key": "dxy_chg20", "file": "macro_dxy_chg20.csv.gz",
      "label": "DXY 20d变化", "unit": "pct", "scale": 1.0,
-     "z_file": None, "stale_days": 7},
+     "z_file": None, "stale_days": 12},
     {"block": "macro", "key": "dgs10", "file": "macro_dgs10.csv.gz",
      "label": "US10Y", "unit": "pct", "scale": 1.0,
      "z_file": None, "stale_days": 7},
@@ -186,11 +187,16 @@ def load_live(path: Path) -> dict:
     return data if isinstance(data, dict) else {}
 
 
-def _live_value(live: dict, block: str, key: str) -> float | None:
+def _live_entry(live: dict, block: str, key: str) -> tuple[float | None, str]:
+    """读取 live 值及其观测日期；兼容数字值与 {"value", "as_of"} 对象。"""
     item = (live.get(block) or {}).get(key)
     if isinstance(item, dict):
-        return _num(item.get("value"))
-    return _num(item)
+        return _num(item.get("value")), str(item.get("as_of") or "").strip()
+    return _num(item), ""
+
+
+def _live_value(live: dict, block: str, key: str) -> float | None:
+    return _live_entry(live, block, key)[0]
 
 
 def _format_value(value: float | None, unit: str, scale: float) -> str:
@@ -233,15 +239,22 @@ def collect_datapack(cfg: dict | None = None, *, now: datetime | None = None) ->
         local_value = local_latest[1] if local_latest else None
         local_date = local_latest[0] if local_latest else ""
 
-        live_value = _live_value(live, block, key)
+        live_value, live_obs_date = _live_entry(live, block, key)
+        live_point = _parse_date(live_obs_date) if live_obs_date else live_as_of
         live_age_days = None
-        if live_value is not None and live_as_of:
-            live_age_days = max(0.0, (as_of_now - live_as_of).total_seconds() / 86400.0)
-        use_live = (live_value is not None and live_age_days is not None
-                    and live_age_days * 24.0 <= live_max_age_hours)
+        if live_value is not None and live_point is not None:
+            live_age_days = max(0.0, (as_of_now - live_point).total_seconds() / 86400.0)
+        if live_obs_date:
+            # 逐项观测日期存在时，按真实观测日判断新鲜度（由 spec.stale_days 标 stale），
+            # 不用 live 文件写入时间掩盖上游（如 FRED 周更）滞后。
+            use_live = (live_value is not None and live_point is not None
+                        and live_point <= as_of_now)
+        else:
+            use_live = (live_value is not None and live_age_days is not None
+                        and live_age_days * 24.0 <= live_max_age_hours)
         value = live_value if use_live else local_value
         source = "live" if use_live else ("local" if local_value is not None else "missing")
-        point_date = live_as_of.strftime("%Y-%m-%d") if use_live else local_date
+        point_date = live_point.strftime("%Y-%m-%d") if use_live and live_point else local_date
         if use_live:
             age_days = live_age_days or 0.0
         elif local_date:

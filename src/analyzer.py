@@ -90,6 +90,15 @@ _PROMPT_BASE = """你是一位资深的加密货币链上数据分析师。你�
 - 这些只是辅助证据，**不能单独决定 valuation**；与推文/链上证据冲突时，在 valuation_evidence 说明为何不采纳。
 - 估值尺度是 1–2 年，不是 30 天；不要用短期 forecast 替代 valuation。
 
+## 估值置信度 (valuation_confidence) 判定标准
+
+置信度表示"当前 valuation 判断的证据强度"，不是短期价格方向；每轮按本轮证据重新判定，不要因为上一轮是 medium 就机械保持：
+
+- high：至少 4 个维度（盈利/机构/链上/衍生品/宏观）证据方向一致且无足以改变结论的反向证据；DataPack 覆盖率 ≥75%、过期 <4 项、缺失 <5 项（DataPack 可用时）。confidence_reason 必须写出支持维度与一致性证据。
+- medium：3 个维度有证据但存在明显分歧，或 DataPack 覆盖率 40%–75%，或缺失/过期使证据链不完整。它是常见档位，但证据确实跨维度一致且数据质量达标时，应给 high。
+- low：证据严重冲突/方向不明，或 DataPack 覆盖率 <40%，或关键链上/宏观数据过期/缺失导致无法判断；跨档交叉验证不一致时程序也会降为 low。
+- DataPack 硬上限：覆盖率 <0.75 或缺失 ≥5 项或过期 ≥4 项时最多 medium；覆盖率 <0.4 时最多 low。
+
 ## 移动均线结构 (辅助参考, 不构成短期交易信号)
 
 每轮评审锚点会给出日线均线结构 (价格相对位置/距离/斜率/区间/近期事件), 备忘单语义:
@@ -204,7 +213,7 @@ _PROMPT_TAIL_HEAD = """
   "valuation_evidence": "一句话说明为何是这个估值 (必须引用具体数据)",
   "data_coverage": 0.86,
   "disconfirming": ["稳定币30d仍收缩", "宏观流动性未转松"],
-  "confidence_reason": "链上覆盖高但宏观部分数据过期，故 medium",
+  "confidence_reason": "按证据一致性/主要分歧/数据覆盖说明为何是该档位",
   "horizon": "1-2y",
   "summary": "一句话总结核心信息",
   "evidence_scores": {
@@ -275,6 +284,7 @@ _PROMPT_TAIL_REST = """  "tweet_draft": "适合X发布的推文草稿 (≤277字
   与上一轮估值相比有变化时, 要点明是哪个证据变了
 - valuation 与 evidence_scores 方向必须一致, 冲突时以 valuation_evidence 的解释为准并降低
   valuation_confidence
+- valuation_confidence 按「估值置信度判定标准」填写，不要默认填 medium；confidence_reason 必须引用维度/分歧/数据缺口
 - data_coverage 填 DataPack 的实际覆盖率；若未提供 DataPack 可省略或填 null
 - disconfirming 至少 1 条 (没有则写“无”)，列出与当前估值相反的证据；不要只列支持证据
 - valuation 是 1–2 年估值，不是 30/90 天方向；不要用短期 forecast 替代 valuation

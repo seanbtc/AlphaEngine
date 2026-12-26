@@ -332,8 +332,20 @@ def build_market_state(components: dict, price: float = None,
     datapack_cfg = (components.get("cfg") or {}).get("datapack") or {}
     if datapack_cfg.get("enabled", False):
         try:
-            state["datapack"] = collect_datapack(
+            datapack = collect_datapack(
                 datapack_cfg, now=datetime.now(timezone.utc))
+            state["datapack"] = datapack
+            quality = (datapack or {}).get("quality") or {}
+            coverage = float(quality.get("coverage") or 0.0)
+            stale = list(quality.get("stale") or [])
+            missing = list(quality.get("missing") or [])
+            print(f"[DataPack] coverage={coverage:.0%} "
+                  f"fresh={quality.get('fresh')}/{quality.get('total')} "
+                  f"stale={len(stale)} missing={len(missing)}")
+            if stale:
+                print(f"[DataPack] WARN stale: {', '.join(stale[:12])}")
+            if missing:
+                print(f"[DataPack] WARN missing: {', '.join(missing[:12])}")
         except Exception as exc:
             print(f"[DataPack] 定量数据包构建失败 (不影响本轮): {exc}")
     # 周期定位与历史类比 (日线, 纯数据): 辅助 AI 校准估值; 失败不阻塞主流程

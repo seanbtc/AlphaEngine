@@ -48,3 +48,10 @@ def test_market_state_includes_datapack_section():
     })
     assert "定量数据包" in text
     assert "资金费" in text
+
+
+def test_prompt_has_confidence_rubric_and_neutral_example():
+    from src.analyzer import SYSTEM_PROMPT
+    assert "估值置信度 (valuation_confidence) 判定标准" in SYSTEM_PROMPT
+    assert "不要默认填 medium" in SYSTEM_PROMPT
+    assert "链上覆盖高但宏观部分数据过期，故 medium" not in SYSTEM_PROMPT
