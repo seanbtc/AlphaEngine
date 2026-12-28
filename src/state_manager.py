@@ -16,7 +16,13 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from src.atomic_io import atomic_copy, atomic_write_text
-from src.valuation import UNASSESSED_LABEL, is_valid, state_of
+from src.valuation import (
+    CYCLE_ALPHA_MAX_STEP,
+    UNASSESSED_LABEL,
+    is_valid,
+    smooth_cycle_alpha,
+    state_of,
+)
 
 STATE_VERSION = 2
 
@@ -48,6 +54,15 @@ class StateManager:
                 "evidence": "",
                 "updated_at": "",
                 "changes": 0,
+                "tactical_alpha": None,
+                "cycle_alpha": None,
+                "cycle_alpha_updated_at": "",
+                "cycle_alpha_max_step": CYCLE_ALPHA_MAX_STEP,
+                "cycle_alpha_capped": False,
+                "alpha_ref": None,
+                "alpha_gap": None,
+                "cycle_phase": "",
+                "cycle_anchor_check": "",
             },
             "runtime": {
                 "analysis_count": 0,
@@ -82,6 +97,30 @@ class StateManager:
             changed = True
         return changed
 
+    @staticmethod
+    def _normalize_cycle_alpha(state) -> bool:
+        """旧状态缺 cycle_alpha：用当前估值初始化（慢变量从当前开始，不制造跳变）。"""
+        block = state.get("valuation") if isinstance(state, dict) else None
+        if not isinstance(block, dict):
+            return False
+        current = block.get("current")
+        if not is_valid(current):
+            return False
+        changed = False
+        if not is_valid(block.get("cycle_alpha")):
+            block["cycle_alpha"] = round(float(current), 4)
+            changed = True
+        if not is_valid(block.get("tactical_alpha")):
+            block["tactical_alpha"] = round(float(current), 4)
+            changed = True
+        if not block.get("cycle_alpha_updated_at"):
+            block["cycle_alpha_updated_at"] = str(block.get("updated_at") or "")
+            changed = True
+        if block.get("cycle_alpha_max_step") is None:
+            block["cycle_alpha_max_step"] = CYCLE_ALPHA_MAX_STEP
+            changed = True
+        return changed
+
     def load(self, on_recovered=None, memory=None) -> dict:
         """加载 state.json; 损坏 (JSON 非法/版本不符/结构非法) 时备份并从记忆重建.
 
@@ -109,6 +148,8 @@ class StateManager:
                 self._state = migrated
                 if self._normalize_valuation_labels(self._state):
                     self._dirty = True
+                if self._normalize_cycle_alpha(self._state):
+                    self._dirty = True
                 self._dirty = True
                 self.save()
                 print("[StateManager] state v1 → v2 迁移完成: "
@@ -120,6 +161,8 @@ class StateManager:
             if problem is None:
                 self._state = loaded
                 if self._normalize_valuation_labels(self._state):
+                    self._dirty = True
+                if self._normalize_cycle_alpha(self._state):
                     self._dirty = True
                 return self._state
             self._recover_from_corruption(problem, on_recovered, memory)
@@ -274,9 +317,18 @@ class StateManager:
         self.save()
 
     def set_valuation(self, value, *, confidence: str = "low", evidence: str = "",
-                      updated_at: str = "", data_coverage: float | None = None) -> dict:
+                      updated_at: str = "", data_coverage: float | None = None,
+                      cycle_alpha_max_step: float | None = None,
+                      cycle_alpha: float | None = None,
+                      alpha_ref: float | None = None,
+                      alpha_gap: float | None = None,
+                      cycle_phase: str | None = None,
+                      cycle_anchor_check: str | None = None) -> dict:
         """写入新估值 (0~1): 记录 previous/label/changes 并置脏 (不落盘).
 
+        - `current` = AI 原始 tactical 估值（向后兼容）；
+        - `cycle_alpha` = 慢变量（单次变化 clamp 到 ±cycle_alpha_max_step；可由调用方显式覆盖）；
+        - alpha_ref/alpha_gap/cycle_phase/cycle_anchor_check 为周期锚审计字段（可选）。
         非法估值直接抛 ValueError (调用方必须先校验) —— 不静默写入脏值。
         """
         if not is_valid(value):
@@ -307,6 +359,31 @@ class StateManager:
         block["data_coverage"] = coverage_value
         if is_valid(previous) and float(previous) != float(value):
             block["changes"] = int(block.get("changes", 0) or 0) + 1
+        # 双轨：raw tactical + 慢变量 cycle_alpha
+        max_step = CYCLE_ALPHA_MAX_STEP if cycle_alpha_max_step is None else float(cycle_alpha_max_step)
+        previous_cycle = block.get("cycle_alpha")
+        if not is_valid(previous_cycle):
+            previous_cycle = previous if is_valid(previous) else None
+        block["tactical_alpha"] = round(float(value), 4)
+        if cycle_alpha is not None and is_valid(cycle_alpha):
+            block["cycle_alpha"] = round(float(cycle_alpha), 4)
+            block["cycle_alpha_capped"] = False
+        else:
+            smoothed, capped = smooth_cycle_alpha(previous_cycle, value, max_step=max_step)
+            block["cycle_alpha"] = smoothed
+            block["cycle_alpha_capped"] = bool(capped)
+        block["cycle_alpha_max_step"] = round(max(0.0, max_step), 6)
+        block["cycle_alpha_updated_at"] = updated_at or _utc_iso()
+        if alpha_ref is not None and is_valid(alpha_ref):
+            block["alpha_ref"] = round(float(alpha_ref), 4)
+        else:
+            block["alpha_ref"] = None
+        try:
+            block["alpha_gap"] = round(float(alpha_gap), 4) if alpha_gap is not None else None
+        except (TypeError, ValueError):
+            block["alpha_gap"] = None
+        block["cycle_phase"] = str(cycle_phase or "")
+        block["cycle_anchor_check"] = str(cycle_anchor_check or "")
         self._state = state
         self._dirty = True
         return block
@@ -333,6 +410,10 @@ class StateManager:
                 "confidence": str(last.get("confidence") or "low"),
                 "evidence": str(last.get("note") or "")[:300],
                 "updated_at": str(last.get("date") or ""),
+                "tactical_alpha": round(float(raw), 4),
+                "cycle_alpha": round(float(last.get("cycle_alpha")), 4)
+                if is_valid(last.get("cycle_alpha")) else round(float(raw), 4),
+                "cycle_alpha_updated_at": str(last.get("date") or ""),
             })
         elif raw is not None:
             print(f"[StateManager] 重建估值非法 {raw!r}, 回退未评估")

@@ -243,6 +243,16 @@
     "_note": "0–1 市场估值 (0=极度低估, 1=极度高估), 由 AI 每轮直接输出, 本地不做平滑/冷却/连续确认/状态机推进; 无新信息时估值保持不变。档位口径: 0-0.2 极度低估 / 0.2-0.5 轻度低估 / 0.5-0.8 轻度高估 / 0.8-1 极度高估 (左闭右开)。cross_check: 同一 prompt 采样 samples 次 (1=关闭); 样本跨档不一致 → valuation_confidence 降级 low; 档内数值离散仅留痕, 不改变置信。估值全部由 AI 判断，不使用非 AI 评估权重/混合/限幅。",
     "cross_check": {
       "samples": 2
+    },
+    "cycle_alpha": {
+      "_note": "慢变量 cycle_alpha：AI 原始 tactical 估值每轮最多移动 max_step（默认 0.10）；AutoDCA core-v1 使用 cycle_alpha，原始 valuation 保留作审计。",
+      "max_step": 0.1
     }
+  },
+  "cycle_anchor": {
+    "_note": "周期锚（软锚）：AHR999 → alpha_ref = sigmoid(2.3*ln(AHR999/0.85))；注入 prompt 作历史周期参考，并记录 alpha_ref/alpha_gap/cycle_phase 供审计。不作为硬覆盖。",
+    "enabled": true,
+    "ahr999_a0": 0.85,
+    "ahr999_k": 2.3
   }
 }

@@ -17,6 +17,8 @@
 
 VALUATION_MIN = 0.0
 VALUATION_MAX = 1.0
+# 慢变量 cycle_alpha：每次 AI 评估最多允许移动的幅度（周期变量不应单次跳变）
+CYCLE_ALPHA_MAX_STEP = 0.10
 
 # 旧 4 档仅保留给内部交叉验证/旧数据兼容，不再作为对外标签。
 BAND_TABLE = (
@@ -115,6 +117,26 @@ def parse(raw_value, confidence=None, evidence=None) -> dict | None:
         "confidence": conf,
         "evidence": text,
     }
+
+
+def smooth_cycle_alpha(previous, raw_value, *, max_step: float = CYCLE_ALPHA_MAX_STEP) -> tuple[float | None, bool]:
+    """慢变量 cycle_alpha = 上一轮 cycle_alpha + clamp(raw - 上一轮, ±max_step)。
+
+    返回 (cycle_alpha, capped)。previous 非法（首次/旧状态）时返回 (round(raw,4), False)。
+    raw_value 非法返回 (None, False)。
+    """
+    if not is_valid(raw_value):
+        return None, False
+    raw = round(float(raw_value), 4)
+    if not is_valid(previous):
+        return raw, False
+    prev = float(previous)
+    step = max(0.0, float(max_step))
+    delta = raw - prev
+    capped = abs(delta) > step + 1e-12
+    if capped:
+        delta = step if delta > 0 else -step
+    return round(clampi(prev + delta), 4), capped
 
 
 def change_text(previous, current) -> str:

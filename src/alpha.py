@@ -37,7 +37,10 @@ from src.scorecard import build_scorecard
 from src.thesis import (adopt_thesis, append_event as append_thesis_event,
                         evaluate_thesis, load_current as load_current_thesis,
                         save_current as save_current_thesis)
-from src.valuation import change_text, describe, is_cross_band, is_valid, state_of
+from src.cycle_anchor import (build_cycle_anchor, compare_to_anchor,
+                              normalize_cycle_phase)
+from src.valuation import (CYCLE_ALPHA_MAX_STEP, change_text, describe,
+                          is_cross_band, is_valid, state_of)
 from src import manifest as run_manifest
 
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -261,6 +264,36 @@ def print_status(components: dict):
                       f"盈利供应={metrics.get('supply_profit_pct')}{stale}")
 
 
+def _cycle_alpha_max_step(cfg: dict | None) -> float:
+    """从配置读取慢变量单次最大步长 (缺省 CYCLE_ALPHA_MAX_STEP)。"""
+    try:
+        raw = ((cfg or {}).get("valuation") or {}).get("cycle_alpha") or {}
+        value = float(raw.get("max_step", CYCLE_ALPHA_MAX_STEP))
+        if 0.0 < value <= 1.0:
+            return value
+    except (TypeError, ValueError):
+        pass
+    return CYCLE_ALPHA_MAX_STEP
+
+
+def _derive_cycle_fields(analysis: dict, market_state: dict | None, valuation) -> dict:
+    """从本轮分析 + 周期锚计算审计字段 (alpha_ref/alpha_gap/cycle_phase/check)."""
+    anchor = (market_state or {}).get("cycle_anchor") if isinstance(market_state, dict) else {}
+    anchor = anchor if isinstance(anchor, dict) else {}
+    alpha_ref = anchor.get("alpha_ref")
+    comparison = compare_to_anchor(valuation, alpha_ref) if alpha_ref is not None else None
+    ai_phase = normalize_cycle_phase((analysis or {}).get("cycle_phase"))
+    hint = ((anchor.get("cycle_phase_hint") or {}).get("phase")
+            if isinstance(anchor.get("cycle_phase_hint"), dict) else None)
+    cycle_phase = ai_phase if ai_phase != "unknown" else (hint or "unknown")
+    return {
+        "alpha_ref": alpha_ref,
+        "alpha_gap": comparison.get("gap") if comparison else None,
+        "cycle_anchor_check": comparison.get("check") if comparison else "",
+        "cycle_phase": cycle_phase,
+    }
+
+
 def build_market_state(components: dict, price: float = None,
                        persist_ma: bool = True) -> dict:
     """组装当前市场状态 (估值锚点 + 价格/均线/周期上下文), 供 AI 判断.
@@ -360,6 +393,19 @@ def build_market_state(components: dict, price: float = None,
                 state["cycle_context"] = cycle_context
         except Exception as exc:
             print(f"[Cycle] 周期上下文构建失败 (不影响本轮): {exc}")
+    # 周期锚 (AHR999 → alpha_ref + 历史周期锚；软锚/审计用)
+    anchor_cfg = (components.get("cfg") or {}).get("cycle_anchor") or {}
+    if anchor_cfg.get("enabled", True):
+        try:
+            anchor = build_cycle_anchor(
+                state,
+                a0=float(anchor_cfg.get("ahr999_a0", 0.85)),
+                k=float(anchor_cfg.get("ahr999_k", 2.3)),
+            )
+            if isinstance(anchor, dict):
+                state["cycle_anchor"] = anchor
+        except Exception as exc:
+            print(f"[Anchor] 周期锚构建失败 (不影响本轮): {exc}")
     return state
 
 
@@ -1208,15 +1254,27 @@ def run_cycle(components: dict) -> bool:
                     print(f"  [WARN] {a}")
                     dingtalk.alert("风格漂移", a)
 
-            # 5. 写入估值 (AI 直接输出, 无平滑/无确认/无状态机)
+            # 5. 写入估值：current=AI tactical；cycle_alpha=慢变量（单次变动 ±max_step）
             print("\n--- Valuation ---")
             previous = sm.get_valuation()
-            sm.set_valuation(valuation, confidence=conf, evidence=valuation_evidence,
-                             data_coverage=analysis.get("data_coverage"))
+            cycle_fields = _derive_cycle_fields(analysis, market_state, valuation)
+            max_step = _cycle_alpha_max_step(cfg)
+            block = sm.set_valuation(valuation, confidence=conf, evidence=valuation_evidence,
+                                     data_coverage=analysis.get("data_coverage"),
+                                     cycle_alpha_max_step=max_step,
+                                     alpha_ref=cycle_fields.get("alpha_ref"),
+                                     alpha_gap=cycle_fields.get("alpha_gap"),
+                                     cycle_phase=cycle_fields.get("cycle_phase"),
+                                     cycle_anchor_check=cycle_fields.get("cycle_anchor_check"))
+            cycle_alpha = block.get("cycle_alpha")
             try:
                 memory.append_valuation({
                     "date": datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z",
                     "valuation": valuation,
+                    "tactical_alpha": valuation,
+                    "cycle_alpha": cycle_alpha,
+                    "alpha_ref": cycle_fields.get("alpha_ref"),
+                    "cycle_phase": cycle_fields.get("cycle_phase"),
                     "label": label,
                     "confidence": conf,
                     "btc_price": btc_price,
@@ -1231,6 +1289,11 @@ def run_cycle(components: dict) -> bool:
                 print(f"  估值: {change} (置信={conf})")
             else:
                 print(f"  估值保持 {describe(valuation)} (置信={conf})")
+            if cycle_alpha is not None and (previous is None or abs(float(cycle_alpha) - float(previous or 0)) > 1e-9):
+                print(f"  cycle_alpha(慢变量)={float(cycle_alpha):.2f}"
+                      f" | alpha_ref={cycle_fields.get('alpha_ref')}"
+                      f" | cycle_phase={cycle_fields.get('cycle_phase')}"
+                      f" | anchor_check={cycle_fields.get('cycle_anchor_check') or '-'}")
             if is_cross_band(previous, valuation):
                 dingtalk.valuation_change(previous, valuation, conf,
                                           valuation_evidence, btc_price)
@@ -1248,6 +1311,13 @@ def run_cycle(components: dict) -> bool:
                 disconfirming=analysis.get("disconfirming"),
                 confidence_reason=analysis.get("confidence_reason"),
                 confidence_downgrade=analysis.get("confidence_downgrade"),
+                tactical_alpha=valuation,
+                cycle_alpha=cycle_alpha,
+                alpha_ref=cycle_fields.get("alpha_ref"),
+                alpha_gap=cycle_fields.get("alpha_gap"),
+                cycle_phase=cycle_fields.get("cycle_phase"),
+                cycle_anchor_check=cycle_fields.get("cycle_anchor_check"),
+                cycle_alpha_capped=block.get("cycle_alpha_capped"),
             )
 
             has_analysis = True

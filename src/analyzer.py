@@ -24,6 +24,7 @@ from src.cycle_context import format_cycle_context
 from src.onchain_context import format_onchain_context
 from src.datapack import format_datapack_context
 from src.thesis import format_thesis_for_prompt, normalize_thesis
+from src.cycle_anchor import format_cycle_anchor, normalize_cycle_phase
 from src.valuation import is_valid
 
 # AI 输出白名单: evidence_scores 仅 5 个证据维度; 额外顶层字段容忍 (signal_board 等可选字段).
@@ -66,6 +67,17 @@ _PROMPT_BASE = """你是一位资深的加密货币链上数据分析师。你�
 - 外部指标可用时, valuation_evidence 至少引用 F&G/AHR999/200MA 中的 1 个; 若认为它们与推文证据冲突, 说明为何不采纳。
 - 若 F&G ≤10 或 AHR999 ≤0.30, 而 valuation >0.50, 必须解释为何不给更低; 若 F&G ≥90 或 AHR999 ≥1.5, 而 valuation <0.50, 必须解释为何不给更高。
 - 10 档用于校准"每个区间大概对应什么市场状态", 不是必须命中的目标。证据只支持普通低估/普通高估时, 0.30–0.40 / 0.60–0.70 是自然结果; 证据中性时 0.45–0.55 同样正确。
+
+## 周期锚与周期阶段 (软锚, 辅助判断周期位置)
+
+每轮评审锚点会给出「周期锚」小节：AHR999 折算的 Alpha 参考值 `alpha_ref`（公式
+`sigmoid(2.3 * ln(AHR999 / 0.85))`）与历史周期锚（2018-12/2020-03/2022-11 等底部、2021-04/2021-11 等顶部）。
+- 周期锚是**软锚**，不是硬覆盖：证据可能与参考锚冲突，冲突时按证据判断但必须说明理由；
+- 若 valuation 与 alpha_ref 偏离超过 0.10（或跨档），必须在 valuation_evidence 和 confidence_reason 中解释依据；
+- 周期变量应缓慢：无新重大证据时不要单轮大幅跳变（单轮变动需与证据变化成比例）；
+- 输出 JSON 时给出 `cycle_phase`（`accumulation|early_bull|late_bull|distribution|bear|unknown`）与
+  `cycle_anchor_check`（`{"alpha_ref": 数字, "check": "below|within|above", "reason": "..."}`），
+  用于审计你的判断与周期锚是否一致。
 
 ## 估值方法
 
@@ -212,6 +224,8 @@ _PROMPT_TAIL_HEAD = """
   "valuation_confidence": "high|medium|low",
   "valuation_evidence": "一句话说明为何是这个估值 (必须引用具体数据)",
   "data_coverage": 0.86,
+  "cycle_phase": "accumulation|early_bull|late_bull|distribution|bear|unknown",
+  "cycle_anchor_check": {"alpha_ref": 0.25, "check": "below|within|above", "reason": "与周期锚偏离的原因"},
   "disconfirming": ["稳定币30d仍收缩", "宏观流动性未转松"],
   "confidence_reason": "按证据一致性/主要分歧/数据覆盖说明为何是该档位",
   "horizon": "1-2y",
@@ -689,6 +703,7 @@ class Analyzer:
         datapack_text = format_datapack_context(market_state.get("datapack"))
         return (text + onchain_text + datapack_text
                 + self._format_ma_context(market_state.get("ma_context"))
+                + format_cycle_anchor(market_state.get("cycle_anchor"))
                 + format_cycle_context(market_state.get("cycle_context")))
 
     @staticmethod
@@ -1043,6 +1058,30 @@ class Analyzer:
         out["source_type_counts"] = dict(
             counts, unknown=unknown, retrieved_no_source=retrieved_no_source)
         out["forecast"] = Analyzer._sanitize_forecast(out.get("forecast"))
+        out["cycle_phase"] = normalize_cycle_phase(out.get("cycle_phase"))
+        raw_check = out.get("cycle_anchor_check")
+        if isinstance(raw_check, dict):
+            check_text = str(raw_check.get("check") or "").strip().lower()
+            if check_text not in ("below", "within", "above"):
+                check_text = ""
+            normalized_check = {
+                "check": check_text,
+                "reason": str(raw_check.get("reason") or "").strip()[:200],
+            }
+            try:
+                normalized_check["alpha_ref"] = round(float(raw_check.get("alpha_ref")), 4)
+            except (TypeError, ValueError):
+                normalized_check["alpha_ref"] = None
+            out["cycle_anchor_check"] = normalized_check
+        elif isinstance(raw_check, str):
+            text_check = raw_check.strip().lower()
+            out["cycle_anchor_check"] = {
+                "check": text_check if text_check in ("below", "within", "above") else "",
+                "reason": "",
+                "alpha_ref": None,
+            }
+        else:
+            out.pop("cycle_anchor_check", None)
         # 可证伪命题: 非法条件不阻断主分析 (thesis=None, 下一轮重新提议);
         # features.thesis=false 时不解析/不注入该字段 (回到旧输出契约)
         if thesis_enabled:

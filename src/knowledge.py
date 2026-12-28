@@ -534,7 +534,11 @@ class Knowledge:
                        cross_check: dict = None, valuation_label: str = None,
                        onchain: dict = None, datapack: dict = None,
                        data_coverage: float = None, disconfirming: list = None,
-                       confidence_reason: str = None, confidence_downgrade: dict = None):
+                       confidence_reason: str = None, confidence_downgrade: dict = None,
+                       tactical_alpha: float = None, cycle_alpha: float = None,
+                       alpha_ref: float = None, alpha_gap: float = None,
+                       cycle_phase: str = None, cycle_anchor_check: str = None,
+                       cycle_alpha_capped: bool = None):
         """记录一条预测 (valuation = 本轮 AI 估值 0~1)。
 
         追溯字段: prompt_hash 可选 (缺省取 analyzer.prompt_hash, 再回退模块常量
@@ -608,6 +612,22 @@ class Knowledge:
             entry["confidence_reason"] = reason[:300]
         if isinstance(confidence_downgrade, dict) and confidence_downgrade:
             entry["confidence_downgrade"] = confidence_downgrade
+        for key, value in (("tactical_alpha", tactical_alpha), ("cycle_alpha", cycle_alpha),
+                           ("alpha_ref", alpha_ref), ("alpha_gap", alpha_gap)):
+            if value is None:
+                continue
+            try:
+                entry[key] = round(float(value), 4)
+            except (TypeError, ValueError):
+                pass
+        phase = str(cycle_phase or "").strip()
+        if phase:
+            entry["cycle_phase"] = phase[:32]
+        check = str(cycle_anchor_check or "").strip()
+        if check:
+            entry["cycle_anchor_check"] = check[:32]
+        if cycle_alpha_capped is not None:
+            entry["cycle_alpha_capped"] = bool(cycle_alpha_capped)
         self._append_jsonl(self.prediction_log_file, entry)
 
     def _prediction_id(self, pred: dict) -> str:
