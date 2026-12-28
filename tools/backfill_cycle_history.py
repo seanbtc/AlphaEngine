@@ -35,6 +35,7 @@ from src.valuation import CYCLE_ALPHA_MAX_STEP, is_valid, smooth_cycle_alpha  # 
 
 GENESIS = date(2009, 1, 3)
 _DAILY_CANDIDATES = (
+    "KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz",
     "KlinesData/BTCUSDT_spot_monthly_1d/backtest_data_BTCUSDT_1d_monthly_201708-202610.csv.gz",
     "KlinesData/BTCUSDT_futures_monthly_1d/backtest_data_BTCUSDT_1d_monthly_201909-202612.csv.gz",
 )
@@ -49,9 +50,10 @@ def _load_daily_prices(workspace_root: Path) -> list[tuple[date, float]]:
         try:
             with gzip.open(path, "rt", encoding="utf-8") as handle:
                 for row in csv.DictReader(handle):
-                    stamp = str(row.get("timestamp") or "").strip()
+                    stamp = str(row.get("timestamp") or row.get("date") or "").strip()
+                    raw_close = row.get("close") if row.get("close") not in (None, "") else row.get("price")
                     try:
-                        close = float(row.get("close"))
+                        close = float(raw_close)
                     except (TypeError, ValueError):
                         continue
                     if not stamp or close <= 0:
