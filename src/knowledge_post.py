@@ -344,6 +344,30 @@ def publish_post(
     return bool(sender(record))
 
 
+def _commit_state(state_path: str, state: dict, topic_idx: int, topic_count: int,
+                  topic: dict, today: str, next_no: int, source: str, content: str,
+                  timestamp: datetime, *, dingtalk_sent: bool) -> None:
+    state["count"] = next_no
+    state["topic_index"] = (topic_idx + 1) % max(1, topic_count)
+    state["last_post_date"] = today
+    state["last_posted_at"] = _utc_iso(timestamp)
+    history = [item for item in state.get("history") or [] if isinstance(item, dict)]
+    history.append({
+        "date": today,
+        "title": topic.get("title", ""),
+        "category": topic.get("category", ""),
+        "source": source,
+        "chars": len(content),
+        "posted_at": state["last_posted_at"],
+        "dingtalk_sent": bool(dingtalk_sent),
+    })
+    state["history"] = history[-60:]
+    if dingtalk_sent:
+        state["last_dingtalk_date"] = today
+        state["last_dingtalk_at"] = _utc_iso(timestamp)
+    _save_state(state_path, state)
+
+
 def run_once(
     cfg: dict,
     *,
@@ -388,55 +412,68 @@ def run_once(
         return {"status": "dry_run", "date": today, "topic": topic.get("title"),
                 "source": source, "content": content, "next_no": next_no}
 
-    retries = max(0, min(5, int(kcfg.get("publish_retries", 2) or 0)))
-    delay = max(0.0, float(kcfg.get("publish_retry_delay_seconds", 5) or 0))
-    published = False
-    for attempt in range(retries + 1):
-        try:
-            if publish_post(cfg, content, next_no, push_fn=push_fn, now=now):
-                published = True
-                break
-        except Exception as exc:  # noqa: BLE001 - Promo 失败不崩
-            print(f"[KnowledgePost] 推送异常: {type(exc).__name__}: {exc}")
-        if attempt < retries and delay > 0:
-            sleep_fn(delay)
-    if not published:
-        print(f"[KnowledgePost] 推送失败，未推进状态: 日期={today} 主题={topic.get('title')}")
-        return {"status": "error", "reason": "publish failed", "date": today,
-                "topic": topic.get("title"), "content": content, "source": source}
-
+    publish_enabled = bool(kcfg.get("publish_enabled", True))
+    dingtalk_enabled = bool(kcfg.get("dingtalk_enabled", True))
     timestamp = now or datetime.now(timezone.utc)
     if timestamp.tzinfo is None:
         timestamp = timestamp.replace(tzinfo=timezone.utc)
-    state["count"] = next_no
-    state["topic_index"] = (topic_idx + 1) % max(1, len(topic_list))
-    state["last_post_date"] = today
-    state["last_posted_at"] = _utc_iso(timestamp)
-    history = [item for item in state.get("history") or [] if isinstance(item, dict)]
-    history.append({
-        "date": today,
-        "title": topic.get("title", ""),
-        "category": topic.get("category", ""),
-        "source": source,
-        "chars": len(content),
-        "posted_at": state["last_posted_at"],
-    })
-    state["history"] = history[-60:]
-    # 先落盘公开推文状态，避免钉钉网络耗时/失败导致重复发帖
-    _save_state(state_path, state)
-    print(f"[KnowledgePost] 已推送 No.{next_no} | {topic.get('title')} | 来源={source} | 字数={len(content)} | 日期={today}")
 
+    published = False
     dingtalk_sent = False
-    if not force and str(state.get("last_dingtalk_date") or "") == today:
-        pass
+
+    if publish_enabled:
+        retries = max(0, min(5, int(kcfg.get("publish_retries", 2) or 0)))
+        delay = max(0.0, float(kcfg.get("publish_retry_delay_seconds", 5) or 0))
+        for attempt in range(retries + 1):
+            try:
+                if publish_post(cfg, content, next_no, push_fn=push_fn, now=now):
+                    published = True
+                    break
+            except Exception as exc:  # noqa: BLE001 - Promo 失败不崩
+                print(f"[KnowledgePost] 推送异常: {type(exc).__name__}: {exc}")
+            if attempt < retries and delay > 0:
+                sleep_fn(delay)
+        if not published:
+            print(f"[KnowledgePost] 推送失败，未推进状态: 日期={today} 主题={topic.get('title')}")
+            return {"status": "error", "reason": "publish failed", "date": today,
+                    "topic": topic.get("title"), "content": content, "source": source}
+        _commit_state(
+            state_path, state, topic_idx, len(topic_list), topic, today,
+            next_no, source, content, timestamp, dingtalk_sent=False)
+        print(f"[KnowledgePost] 已推送 No.{next_no} | {topic.get('title')} | 来源={source} | 字数={len(content)} | 日期={today}")
+
+        if not force and str(state.get("last_dingtalk_date") or "") == today:
+            pass
+        else:
+            dingtalk_sent = _send_dingtalk(
+                cfg, content, send_fn=dingtalk_send_fn, sleep_fn=sleep_fn)
+            if dingtalk_sent:
+                state["last_dingtalk_date"] = today
+                state["last_dingtalk_at"] = _utc_iso(timestamp)
+                _save_state(state_path, state)
     else:
+        # 仅钉钉模式：不发布公开帖子；钉钉是主通道，失败则不推进状态以便重试
+        if not dingtalk_enabled:
+            return {"status": "error", "reason": "no output channel enabled",
+                    "date": today, "topic": topic.get("title"),
+                    "content": content, "source": source}
+        print("[KnowledgePost] publish_enabled=false，跳过公开平台发布（仅钉钉）")
         dingtalk_sent = _send_dingtalk(
             cfg, content, send_fn=dingtalk_send_fn, sleep_fn=sleep_fn)
-        if dingtalk_sent:
+        if not dingtalk_sent:
+            print(f"[KnowledgePost] 钉钉推送失败，未推进状态: 日期={today} 主题={topic.get('title')}")
+            return {"status": "error", "reason": "dingtalk failed", "date": today,
+                    "topic": topic.get("title"), "content": content, "source": source}
+        _commit_state(
+            state_path, state, topic_idx, len(topic_list), topic, today,
+            next_no, source, content, timestamp, dingtalk_sent=True)
+        print(f"[KnowledgePost] 已推送 No.{next_no} | {topic.get('title')} | 来源={source} | 字数={len(content)} | 日期={today}（钉钉）")
+
+        # 兼容旧状态字段
+        if state.get("last_dingtalk_date") != today:
             state["last_dingtalk_date"] = today
             state["last_dingtalk_at"] = _utc_iso(timestamp)
             _save_state(state_path, state)
-
     return {
         "status": "posted",
         "date": today,

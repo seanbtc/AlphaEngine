@@ -105,7 +105,7 @@ _PROMPT_BASE = """你是一位资深的加密货币链上数据分析师。你�
 - 链上活动 Z90 (哈希/手续费/交易数/活跃地址): 辅助判断网络活跃度与周期位置。
 - 数据质量: 覆盖率、过期、缺失会显式标注。覆盖率 <0.75 或缺失 ≥5 项或过期 ≥4 项时，valuation_confidence 最多 medium；覆盖率 <0.4 时最多 low。
 - 这些只是辅助证据，**不能单独决定 valuation**；与推文/链上证据冲突时，在 valuation_evidence 说明为何不采纳。
-- 估值尺度是 1–2 年，不是 30 天；不要用短期 forecast 替代 valuation。
+- 估值尺度是 4 年周期（覆盖一个完整减半周期），不是 30 天；不要用短期 forecast 替代 valuation。
 
 ## 估值置信度 (valuation_confidence) 判定标准
 
@@ -233,7 +233,7 @@ _PROMPT_TAIL_HEAD = """
   "cycle_anchor_check": {"alpha_ref": 0.25, "check": "below|within|above", "reason": "与周期锚偏离的原因"},
   "disconfirming": ["稳定币30d仍收缩", "宏观流动性未转松"],
   "confidence_reason": "按证据一致性/主要分歧/数据覆盖说明为何是该档位",
-  "horizon": "1-2y",
+  "horizon": "4y",
   "summary": "一句话总结核心信息",
   "evidence_scores": {
     "profitability": 0.3,
@@ -306,7 +306,7 @@ _PROMPT_TAIL_REST = """  "tweet_draft": "适合X发布的推文草稿 (≤277字
 - valuation_confidence 按「估值置信度判定标准」填写，不要默认填 medium；confidence_reason 必须引用维度/分歧/数据缺口
 - data_coverage 填 DataPack 的实际覆盖率；若未提供 DataPack 可省略或填 null
 - disconfirming 至少 1 条 (没有则写“无”)，列出与当前估值相反的证据；不要只列支持证据
-- valuation 是 1–2 年估值，不是 30/90 天方向；不要用短期 forecast 替代 valuation
+- valuation 是 4 年周期估值，不是 30/90 天方向；不要用短期 forecast 替代 valuation
 - 当且仅当推文中有新术语或指标库遗漏时, 才填写 unrecognized_topics
 - tweet_draft 简洁有力, 中文, ≤277 字符
 - 所有判断必须引用推文中的具体内容
@@ -332,7 +332,7 @@ PROMPT_HASH = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
 # 数据驱动 prompt（2026-12 模型重构：不依赖推文，输入全部为免费自采结构化数据）
 # --------------------------------------------------------------------------------------
 
-_DATA_PROMPT_BASE = """你是 AlphaEngine 的长期估值分析师。你的唯一任务是基于系统自行采集的免费日频数据，输出一个 0–1 的市场估值分（valuation）：0 = 极度低估，1 = 极度高估。评估尺度是 1–2 年，不是短线方向。
+_DATA_PROMPT_BASE = """你是 AlphaEngine 的长期估值分析师。你的唯一任务是基于系统自行采集的免费日频数据，输出一个 0–1 的市场估值分（valuation）：0 = 极度低估，1 = 极度高估。评估尺度是 4 年周期（覆盖一个完整减半周期），不是短线方向。
 
 ## 估值口径 (10 档, 必须遵守)
 
@@ -363,6 +363,7 @@ _DATA_PROMPT_BASE = """你是 AlphaEngine 的长期估值分析师。你的唯�
 - 多空证据相互矛盾或数据不足时, 取值靠近 0.50, 并在 valuation_evidence 中明确说明分歧点。
 - 估值变动幅度要与证据变动幅度成比例: 没有新数据时小幅微调或保持不变。
 - 估值与价格结构背离时 (例如价格在 200SMA 上方但估值仍偏低), 需说明原因。
+- 评估尺度以 4 年（约一个减半周期）为主：用周期锚 AHR999/alpha_ref、周期阶段与历史类比定位 4 年周期位置，避免用 30/90 天 forecast 替代长期估值。
 
 ## 模型维度与数据解读
 
@@ -371,7 +372,7 @@ _DATA_PROMPT_BASE = """你是 AlphaEngine 的长期估值分析师。你的唯�
 1. profitability（盈利/估值，核心）：MVRV-Z（低/负=便宜，高=昂贵）；盈利供应占比（低=亏损兑现/便宜，高=获利盘重/昂贵）；投降指数（0–100，自算 proxy，仅辅助：≥80 极端投降、60–80 高位压力、40–60 中等、<40 低；高投降不等于立即反转）。AHR999/周期锚在 structure 中提供交叉校验。
 2. positioning（仓位/杠杆）：资金费年化（高正=多头拥挤/杠杆昂贵，负=空头拥挤/投降）；OI 水平 Z30（高=杠杆拥挤，低=去杠杆）；顶级交易员持仓多空比（越高=顶级交易员持仓越偏多，历史极端偏高对 90–365 天未来收益偏负向；结合 30d 分位与变化，不单独作为短线信号）。
 3. macro（宏观/流动性）：实际利率（高/上行=压制估值）；DXY 20d 变化（美元走强=流动性收紧）；VIX（高=风险厌恶/压力，极端恐慌也可能对应底部区域，不能单独判断便宜）。
-4. structure（价格/周期）：日线均线结构（200/250SMA、均线斜率、价格偏离、区间/趋势）、AHR999→周期锚 alpha_ref、周期阶段/历史类比/顶部风险/回撤。只用于 1–2 年估值与历史位置，不构成短期择时信号。
+4. structure（价格/周期）：日线均线结构（200/250SMA、均线斜率、价格偏离、区间/趋势）、AHR999→周期锚 alpha_ref、周期阶段/历史类比/顶部风险/回撤。只用于 4 年周期估值与历史位置，不构成短期择时信号。
 
 ## 数据质量与置信度 (valuation_confidence)
 
@@ -401,7 +402,7 @@ _DATA_PROMPT_TAIL_HEAD = """
   "data_coverage": 0.86,
   "disconfirming": ["与当前估值相反的证据1", "证据2"],
   "confidence_reason": "按证据一致性/主要分歧/数据覆盖说明为何是该档位",
-  "horizon": "1-2y",
+  "horizon": "4y",
   "summary": "一句话总结核心信息 (含具体数据)",
   "evidence_scores": {
     "profitability": 0.3,
@@ -449,7 +450,7 @@ _DATA_PROMPT_TAIL_REST = """  "tweet_draft": "适合对外发布的简短摘要 
 - valuation 与 evidence_scores 方向必须一致；冲突时以 valuation_evidence 的解释为准并降低 valuation_confidence。
 - data_coverage 填 DataPack 的实际覆盖率；若未提供可省略或填 null。
 - disconfirming 至少 1 条 (没有则写“无”)，列出与当前估值相反的证据；不要只列支持证据。
-- valuation 是 1–2 年估值，不是 30/90 天方向；不要用短期 forecast 替代 valuation。
+- valuation 是 4 年周期估值，不是 30/90 天方向；不要用短期 forecast 替代 valuation。
 - signal_board 最多 5 条，detail ≤60 字，必须带具体数字/日期；每条必须带 source_type:
   - retrieved：来自本轮数据/知识库/均线/周期上下文，必须带 source（用数据字段路径@日期，如 "datapack.top_pos_ls@2026-12-29"）；
   - remembered / inferred：不要求 source，但必须真实来自模型知识或推理。

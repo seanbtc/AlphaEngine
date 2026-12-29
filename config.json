@@ -78,8 +78,9 @@
     }
   },
   "knowledge_post": {
-    "_note": "每日交易认知推文（cron 每天 09:00 北京时间执行 python3 -m src.knowledge_post --once）：AI 将主题库中的概念写成短推文（250-400 字），走 Promo alpha_post 推送到 Web/已配置平台；独立 state 每日幂等；AI 失败用主题库 seed/takeaway 兜底。",
+    "_note": "每日交易认知（cron 每天 09:00 北京时间执行 python3 -m src.knowledge_post --once）：AI 将主题库概念写成短文（250-400 字）；publish_enabled=false 时只推钉钉、不发公开帖子（2026-12-29 用户要求）；独立 state 每日幂等；AI 失败用主题库 seed/takeaway 兜底。",
     "enabled": true,
+    "publish_enabled": false,
     "purpose": "knowledge",
     "temperature": 0.7,
     "max_tokens": 1200,

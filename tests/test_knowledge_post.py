@@ -239,3 +239,45 @@ def test_topics_cover_and_unique():
     for item in TOPICS:
         assert item.get("category") and item.get("title")
         assert item.get("seed") and item.get("takeaway")
+
+
+def test_dingtalk_only_mode_skips_promo(tmp_path):
+    cfg = _cfg(tmp_path, knowledge_post={
+        "publish_enabled": False, "dingtalk_enabled": True, "dingtalk_retries": 0,
+    })
+    pushed = []
+    dingtalk = []
+    now = datetime(2026, 12, 24, 1, 0, tzinfo=timezone.utc)
+    res = run_once(
+        cfg, now=now, client=FakeClient(),
+        push_fn=lambda rec: pushed.append(rec) or True,
+        dingtalk_send_fn=lambda content: dingtalk.append(content) or True,
+    )
+    assert res["status"] == "posted"
+    assert res["dingtalk_sent"] is True
+    assert pushed == []
+    assert dingtalk == [res["content"]]
+    state = _load_state(str(Path(tmp_path) / "knowledge_post_state.json"))
+    assert state["count"] == 1
+    assert state["last_post_date"] == "2026-12-24"
+    assert state["last_dingtalk_date"] == "2026-12-24"
+
+
+def test_dingtalk_only_failure_does_not_advance_state(tmp_path):
+    cfg = _cfg(tmp_path, knowledge_post={
+        "publish_enabled": False, "dingtalk_enabled": True, "dingtalk_retries": 0,
+    })
+    pushed = []
+    res = run_once(
+        cfg, now=datetime(2026, 12, 24, 1, 0, tzinfo=timezone.utc),
+        client=FakeClient(),
+        push_fn=lambda rec: pushed.append(rec) or True,
+        dingtalk_send_fn=lambda content: False,
+    )
+    assert res["status"] == "error"
+    assert res["reason"] == "dingtalk failed"
+    assert pushed == []
+    state = _load_state(str(Path(tmp_path) / "knowledge_post_state.json"))
+    assert state["count"] == 0
+    assert state["last_post_date"] == ""
+    assert state["last_dingtalk_date"] == ""
