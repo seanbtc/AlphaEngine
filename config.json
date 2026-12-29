@@ -215,7 +215,15 @@
         "pattern": "coinbase",
         "replacement": "美资平台"
       }
-    ]
+    ],
+    "delay_window": {
+      "enabled": true,
+      "start": "21:30",
+      "end": "23:00",
+      "timezone": "Asia/Shanghai",
+      "queue_file": "promo_queue.jsonl",
+      "_note": "AlphaEngine 公开帖子延迟到 Binance 流量高峰（北京时间 21:30-23:00，UTC 13:30-15:00）；窗口外入队，由 cron --flush-promo-queue 在窗口内发送；钉钉不被延迟。"
+    }
   },
   "backfill": {
     "_note": "首次启动回溯历史数据。bulk_fetch_limit 控制 snscrape 抓取上限。max_analysis_samples 控制分析采样数。",

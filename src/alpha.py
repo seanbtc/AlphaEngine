@@ -48,6 +48,159 @@ if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 from commons.event_contract import build_event
 
+_BEIJING_TZ = timezone(timedelta(hours=8))
+
+
+def _load_workspace_env() -> None:
+    """读取工作区 .env 到环境变量（不覆盖已有；cron --flush-promo-queue 需要）。"""
+    path = os.path.join(_REPO_ROOT, ".env")
+    try:
+        with open(path, "r", encoding="utf-8-sig") as handle:
+            lines = handle.read().splitlines()
+    except OSError:
+        return
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip()
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+def _parse_hhmm(value, default: str) -> int:
+    text = str(value or default).strip()
+    try:
+        hour, minute = text.split(":", 1)
+        number = int(hour) * 60 + int(minute)
+    except (TypeError, ValueError):
+        text = default
+        hour, minute = text.split(":", 1)
+        number = int(hour) * 60 + int(minute)
+    return max(0, min(24 * 60, number))
+
+
+def _promo_delay_window(cfg: dict):
+    promo_cfg = (cfg or {}).get("promo") or {}
+    if not isinstance(promo_cfg, dict):
+        return None
+    raw = promo_cfg.get("delay_window") or {}
+    if not isinstance(raw, dict) or not bool(raw.get("enabled", False)):
+        return None
+    start = _parse_hhmm(raw.get("start"), "21:30")
+    end = _parse_hhmm(raw.get("end"), "23:00")
+    if start == end:
+        return None
+    return {"start": start, "end": end, "raw": raw}
+
+
+def _promo_in_window(cfg: dict, now: datetime | None = None) -> bool:
+    window = _promo_delay_window(cfg)
+    if not window:
+        return True
+    moment = now or datetime.now(timezone.utc)
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=timezone.utc)
+    local = moment.astimezone(_BEIJING_TZ)
+    minutes = local.hour * 60 + local.minute
+    start, end = window["start"], window["end"]
+    if start <= end:
+        return start <= minutes < end
+    return minutes >= start or minutes < end
+
+
+def _promo_queue_path(cfg: dict) -> str:
+    raw = ((_promo_delay_window(cfg) or {}).get("raw") or {}).get("queue_file") or "promo_queue.jsonl"
+    name = str(raw).strip() or "promo_queue.jsonl"
+    if os.path.isabs(name):
+        return name
+    return os.path.join(resolve_data_dir(cfg), name)
+
+
+def _load_promo_queue(path: str) -> list[dict]:
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            rows = []
+            for line in handle:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(item, dict) and isinstance(item.get("record"), dict):
+                    rows.append(item)
+            return rows
+    except OSError:
+        return []
+
+
+def _save_promo_queue(path: str, items: list[dict]) -> bool:
+    try:
+        os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+        tmp = f"{path}.tmp"
+        with open(tmp, "w", encoding="utf-8") as handle:
+            for item in items:
+                handle.write(json.dumps(item, ensure_ascii=False, default=str) + "\n")
+        os.replace(tmp, path)
+        return True
+    except OSError as exc:
+        print(f"[PromoQueue] 保存失败: {exc}")
+        return False
+
+
+def flush_promo_queue(cfg: dict, *, push_fn=None, now: datetime | None = None,
+                      force: bool = False) -> dict:
+    """发送流量窗口内排队的 Promo 事件；失败保留队列待下次窗口重试。"""
+    path = _promo_queue_path(cfg)
+    items = _load_promo_queue(path)
+    if not items:
+        return {"pending": 0, "sent": 0, "failed": 0, "skipped": ""}
+    if not force and not _promo_in_window(cfg, now):
+        return {"pending": len(items), "sent": 0, "failed": 0,
+                "skipped": "outside_window"}
+    sender = push_fn or _push_promo_event
+    remaining = []
+    sent = 0
+    failed = 0
+    for item in items:
+        record = item.get("record") or {}
+        ok = False
+        try:
+            ok = bool(sender(record))
+        except Exception as exc:  # noqa: BLE001
+            print(f"[PromoQueue] 发送异常: {type(exc).__name__}: {exc}")
+            ok = False
+        if ok:
+            sent += 1
+            print(f"[PromoQueue] 已发送排队帖子 No.{record.get('post_no', '?')} "
+                  f"(event_id={record.get('event_id', '?')})")
+        else:
+            failed += 1
+            item = dict(item)
+            item["attempts"] = int(item.get("attempts") or 0) + 1
+            remaining.append(item)
+    _save_promo_queue(path, remaining)
+    if sent or failed:
+        print(f"[PromoQueue] 本轮完成: sent={sent} failed={failed} remaining={len(remaining)}")
+    return {"pending": len(remaining), "sent": sent, "failed": failed, "skipped": ""}
+
+
+def _enqueue_promo_event(cfg: dict, record: dict, now: datetime | None = None) -> bool:
+    path = _promo_queue_path(cfg)
+    items = _load_promo_queue(path)
+    moment = now or datetime.now(timezone.utc)
+    item = {
+        "queued_at": moment.astimezone(timezone.utc).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
+        "attempts": 0,
+        "record": record,
+    }
+    items.append(item)
+    return _save_promo_queue(path, items)
+
 
 def _push_promo_event(record: dict) -> bool:
     """推送事件到 Promo HTTP 服务 (env PROMO_EVENTS_URL); 未配置/失败返回 False。"""
@@ -116,8 +269,9 @@ def _apply_promo_term_replacements(text: str, promo_cfg: dict) -> str:
     return result
 
 
-def _write_promo_post(cfg: dict, post_text: str, post_no: int, valuation):
-    """把编号帖子推送给 Promo: 仅 HTTP 推送, 失败即丢弃 (不写文件桥, 过期不候)。
+def _write_promo_post(cfg: dict, post_text: str, post_no: int, valuation, *,
+                      now: datetime | None = None, push_fn=None):
+    """把编号帖子推送给 Promo: 窗口外先入队，流量窗口内由 flush 发送。
 
     载荷文本在此应用 promo.term_replacements (品牌词避让): 仅影响 Promo 载荷,
     钉钉消息/记忆/知识库/AI 原始输出不受影响; 替换失败/为空时原文透传。
@@ -129,14 +283,29 @@ def _write_promo_post(cfg: dict, post_text: str, post_no: int, valuation):
         return
     payload_text = _apply_promo_term_replacements(post_text, promo_cfg)
     try:
+        moment = now or datetime.now(timezone.utc)
+        if moment.tzinfo is None:
+            moment = moment.replace(tzinfo=timezone.utc)
         record = build_event("AlphaEngine", "alpha_post", {
-            "ts": datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z",
+            "ts": moment.astimezone(timezone.utc).replace(tzinfo=None).isoformat() + "Z",
             "post_no": post_no,
             "content": payload_text,
             "valuation": valuation if is_valid(valuation) else None,
             "valuation_label": state_of(valuation),
         })
-        if _push_promo_event(record):
+        if _promo_delay_window(cfg) and not _promo_in_window(cfg, moment):
+            window = _promo_delay_window(cfg) or {}
+            raw = window.get("raw") or {}
+            start_text = raw.get("start") or "21:30"
+            end_text = raw.get("end") or "23:00"
+            if _enqueue_promo_event(cfg, record, now=moment):
+                print(f"[Promo] 帖子 No.{post_no} 已入队，等待流量窗口 "
+                      f"{start_text}-{end_text} 北京时间发送")
+            else:
+                print(f"[Promo] 帖子 No.{post_no} 入队失败")
+            return
+        sender = push_fn or _push_promo_event
+        if sender(record):
             print(f"[Promo] 帖子 No.{post_no} 已推送到 Promo 事件服务")
         else:
             print(f"[Promo] 帖子 No.{post_no} 推送失败, 已丢弃")
@@ -1688,13 +1857,13 @@ def _run_test_ai(c: dict, urls_only: bool = False):
 # ---- 单例锁 ----
 
 def _lock_mode_for_args(*, once: bool, backfill: bool, bulk_only, import_file,
-                        test_ai: bool, status_only: bool) -> str:
+                        test_ai: bool, status_only: bool, flush_queue: bool = False) -> str:
     """按 CLI 语义决定锁模式; 返回 "" 表示豁免 (只读入口).
 
     --test-ai/--status 只读 (不写状态/帖子), 豁免锁, 允许在常驻实例运行时查询;
     其余会写 data/ 的入口 (常驻/--once/--backfill/--bulk/--import) 均持锁。
     """
-    if test_ai or status_only:
+    if test_ai or status_only or flush_queue:
         return ""
     if backfill:
         return "backfill"
@@ -1754,6 +1923,7 @@ def main():
         print("  python -m src.alpha --bulk <limit>   # 批量抓取并退出")
         print("  python -m src.alpha --test-ai        # 测试: 读取推文→发给AI分析, 不存记录/不发帖")
         print("  python -m src.alpha --test-ai-urls   # 测试: 只传推文URL, 不传正文")
+        print("  python -m src.alpha --flush-promo-queue  # 发送流量窗口内排队的 Promo 帖子")
         sys.exit(0)
 
     once = "--once" in sys.argv
@@ -1761,6 +1931,7 @@ def main():
     backfill_force = "--backfill" in sys.argv
     test_ai = "--test-ai" in sys.argv
     test_ai_urls = "--test-ai-urls" in sys.argv
+    flush_queue = "--flush-promo-queue" in sys.argv
     import_file = None
     bulk_only = None
 
@@ -1770,11 +1941,18 @@ def main():
         if arg == "--bulk" and i + 1 < len(sys.argv):
             bulk_only = int(sys.argv[i + 1])
 
+    if flush_queue:
+        _load_workspace_env()
     cfg = load_config()
+    if flush_queue:
+        result = flush_promo_queue(cfg)
+        if result.get("pending") or result.get("sent") or result.get("failed") or result.get("skipped"):
+            print(f"[PromoQueue] result={result}")
+        sys.exit(0)
     lock_mode = _lock_mode_for_args(
         once=once, backfill=backfill_force, bulk_only=bulk_only,
         import_file=import_file, test_ai=(test_ai or test_ai_urls),
-        status_only=status_only)
+        status_only=status_only, flush_queue=flush_queue)
     if lock_mode:
         _acquire_lock_or_exit(cfg, lock_mode)
     c = init_components(cfg)
