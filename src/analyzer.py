@@ -31,6 +31,8 @@ from src.valuation import is_valid
 _EVIDENCE_CATEGORY_WHITELIST = ("profitability", "institutional", "onchain",
                                 "derivatives", "macro")
 _DATA_EVIDENCE_CATEGORIES = ("profitability", "positioning", "macro", "structure")
+_CYCLE_EXTREME_VALUES = ("none", "bottom", "top")
+_CYCLE_EXTREME_CONFIDENCES = ("low", "medium", "high")
 _EVIDENCE_CATEGORY_SETS = (
     frozenset(_EVIDENCE_CATEGORY_WHITELIST),
     frozenset(_DATA_EVIDENCE_CATEGORIES),
@@ -383,6 +385,15 @@ _DATA_PROMPT_BASE = """你是 AlphaEngine 的长期估值分析师。你的唯�
 - 硬上限：DataPack 覆盖率 <0.75 或过期 ≥2 项或缺失 ≥2 项时最多 medium；覆盖率 <0.4 时最多 low；onchain stale 时最多 medium。
 - 置信度表示对当前 valuation 判断的证据强度，不是短期方向；每轮按本轮证据重新判定，不要因为上一轮是 medium 就机械保持。
 
+## 周期极值评定 (cycle_extreme)
+
+在 4 年周期内，除估值外只做一个附加判断：是否见底（bottom）或见顶（top）。不要输出其他状态。
+
+- **bottom 只在熊市底部评估**：周期阶段为熊市（phase=bear）/ 价格显著低于 200SMA / 深度低估区 / 投降与周期锚处于极端区域等；否则不要给 bottom。
+- **top 只在牛市顶部评估**：顶部风险激活 / 周期阶段为中后期·顶部 / 极度高估且价格在 200SMA 上方等；否则不要给 top。
+- **其余情况必须给 judgment="none"**，不要每个周期都勉强下结论。
+- 这是 4 年周期的极值判断，不是 30/90 天择时；允许判断错误，但必须**自我纠正**：输入会提供上一轮 cycle_extreme 记录；若上次判断被后续价格/数据证伪，必须在 `corrects_previous=true` 且 `correction_note` 说明，并按本轮证据修正 judgement（例如从 bottom 改为 none 或重新评估），不得固执坚持已失效的结论。
+
 ## 证据评分 (evidence_scores)
 
 为每个维度打分 [-1.0 到 +1.0]（+1 表示该维度强烈指向市场低估/便宜，-1 表示强烈指向高估/昂贵，0 中性）:
@@ -409,6 +420,13 @@ _DATA_PROMPT_TAIL_HEAD = """
     "positioning": -0.2,
     "macro": -0.1,
     "structure": 0.2
+  },
+  "cycle_extreme": {
+    "judgement": "none|bottom|top",
+    "confidence": "low|medium|high",
+    "reason": "仅在熊市底部/牛市顶部给出；其余 none（引用具体数据）",
+    "corrects_previous": false,
+    "correction_note": ""
   },
   "signal_board": [
     {
@@ -448,6 +466,7 @@ _DATA_PROMPT_TAIL_REST = """  "tweet_draft": "适合对外发布的简短摘要 
 - valuation 必须是 0~1 的数字 (可带小数)，不是百分比。
 - valuation、valuation_confidence、valuation_evidence、evidence_scores(4 个维度)、summary 为必需字段，缺一不可。
 - valuation 与 evidence_scores 方向必须一致；冲突时以 valuation_evidence 的解释为准并降低 valuation_confidence。
+- cycle_extreme 必须输出；只在熊市底部给 bottom、牛市顶部给 top，其余 none；若上一轮判断被证伪，corrects_previous=true 并在 correction_note 说明如何修正。
 - data_coverage 填 DataPack 的实际覆盖率；若未提供可省略或填 null。
 - disconfirming 至少 1 条 (没有则写“无”)，列出与当前估值相反的证据；不要只列支持证据。
 - valuation 是 4 年周期估值，不是 30/90 天方向；不要用短期 forecast 替代 valuation。
@@ -811,7 +830,8 @@ class Analyzer:
         return kept
 
     def _format_market_state(self, market_state: dict | None,
-                             include_market_reference: bool = True) -> str:
+                             include_market_reference: bool = True,
+                             include_cycle_extreme: bool = False) -> str:
         """把当前估值状态格式化为给 AI 的上下文锚点."""
         if not market_state:
             return ""
@@ -848,7 +868,11 @@ class Analyzer:
             text += "\n" + thesis_text
         onchain_text = format_onchain_context(market_state.get("onchain"))
         datapack_text = format_datapack_context(market_state.get("datapack"))
+        extreme_text = ""
+        if include_cycle_extreme:
+            extreme_text = self._format_cycle_extreme_prev(market_state)
         return (text + onchain_text + datapack_text
+                + extreme_text
                 + self._format_ma_context(market_state.get("ma_context"))
                 + format_cycle_anchor(market_state.get("cycle_anchor"))
                 + format_cycle_context(market_state.get("cycle_context")))
@@ -949,6 +973,29 @@ class Analyzer:
             lines.append(last_line)
         return "\n".join(lines) + "\n"
 
+    @staticmethod
+    def _format_cycle_extreme_prev(market_state: dict | None) -> str:
+        """把上一轮周期极值评定注入 prompt（供 AI 确认或自我纠正）。"""
+        prev = (market_state or {}).get("cycle_extreme_prev") or {}
+        lines = ["## 周期极值评定上下文（4 年周期）"]
+        if isinstance(prev, dict) and prev.get("judgement") in _CYCLE_EXTREME_VALUES:
+            lines.append(
+                f"- 上一轮判断: {prev.get('judgement')} | 置信={prev.get('confidence') or '?'} "
+                f"| 判定时间={prev.get('called_at') or prev.get('updated_at') or '?'} "
+                f"| 判定价={prev.get('called_price')} | 判定估值={prev.get('called_valuation')}")
+            if prev.get("reason"):
+                lines.append(f"- 上轮理由: {str(prev['reason'])[:200]}")
+            if prev.get("corrects_previous") or prev.get("correction_note"):
+                lines.append(
+                    f"- 上轮修正记录: from={prev.get('corrected_from') or '?'} "
+                    f"note={str(prev.get('correction_note') or '')[:200]}")
+        else:
+            lines.append("- 上一轮判断: 无（首次评定）")
+        lines.append(
+            "- 规则：只有熊市底部可给 bottom、牛市顶部可给 top，其余必须 none；"
+            "若上轮判断被后续价格/数据证伪，必须在 cycle_extreme 输出 corrects_previous=true 并写 correction_note。")
+        return "\n".join(lines) + "\n"
+
     def analyze(self, new_tweets: list[dict], memory_context: str,
                 knowledge_base: str = "", retries: int = 1,
                 market_state: dict | None = None) -> dict | None:
@@ -990,7 +1037,8 @@ class Analyzer:
             mem_section = mem_section[:remaining2] + "\n...(记忆过长, 已截断)\n"
 
         state_section = self._format_market_state(
-            market_state, include_market_reference=not self.data_only)
+            market_state, include_market_reference=not self.data_only,
+            include_cycle_extreme=self.data_only)
 
         if self.data_only:
             user_msg = f"""## 历史记忆上下文
@@ -1040,6 +1088,8 @@ class Analyzer:
                         result, thesis_enabled=self.thesis_enabled)
                     result = self._cross_check(result, user_msg, images=images)
                     result = self._apply_data_quality_confidence(result, market_state)
+                    if self.data_only:
+                        result = self._normalize_cycle_extreme(result, market_state)
                     return result
                 print("[Analyzer] VALIDATION failed, treating as failure")
                 retryable = True
@@ -1105,6 +1155,77 @@ class Analyzer:
                   f"{updated['valuation_confidence']} (coverage={coverage:.2f}, "
                   f"stale={len(stale)})")
         return updated
+
+    @staticmethod
+    def _cycle_extreme_gate(result: dict, market_state: dict | None) -> dict:
+        cycle_ctx = (market_state or {}).get("cycle_context") or {}
+        phase_code = 0
+        try:
+            phase_code = int((cycle_ctx.get("phase") or {}).get("code") or 0)
+        except (TypeError, ValueError):
+            phase_code = 0
+        top_active = bool((cycle_ctx.get("top_risk") or {}).get("active"))
+        ma200 = (market_state or {}).get("ma200") or {}
+        try:
+            dist = float(ma200.get("dist_pct")) if ma200.get("dist_pct") is not None else None
+        except (TypeError, ValueError):
+            dist = None
+        try:
+            val = float(result.get("valuation"))
+        except (TypeError, ValueError):
+            val = None
+        bottom_allowed = bool(
+            phase_code == 4
+            or (val is not None and val <= 0.30 and (dist is None or dist <= -15))
+        )
+        top_allowed = bool(
+            top_active or phase_code == 3
+            or (val is not None and val >= 0.75 and (dist is None or dist > 0))
+        )
+        return {"bottom": bottom_allowed, "top": top_allowed}
+
+    @classmethod
+    def _normalize_cycle_extreme(cls, result: dict, market_state: dict | None) -> dict:
+        """归一周期极值评定：仅允许熊市底部 bottom / 牛市顶部 top，并支持自我纠正。"""
+        raw = result.get("cycle_extreme")
+        raw = dict(raw) if isinstance(raw, dict) else {}
+        judgement = str(raw.get("judgement") or "none").strip().lower()
+        if judgement not in _CYCLE_EXTREME_VALUES:
+            judgement = "none"
+        confidence = str(raw.get("confidence") or "low").strip().lower()
+        if confidence not in _CYCLE_EXTREME_CONFIDENCES:
+            confidence = "low"
+        reason = str(raw.get("reason") or "").strip()[:300]
+        corrects = bool(raw.get("corrects_previous", False))
+        note = str(raw.get("correction_note") or "").strip()[:300]
+
+        gate = cls._cycle_extreme_gate(result, market_state)
+        if judgement == "bottom" and not gate["bottom"]:
+            if judgement != "none":
+                corrects = True
+                note = note or "非熊市底部/深度低估区域，不允许给出 bottom，已归一为 none"
+            judgement = "none"
+        if judgement == "top" and not gate["top"]:
+            corrects = True
+            note = note or "非牛市顶部/顶部风险区域，不允许给出 top，已归一为 none"
+            judgement = "none"
+
+        prev = (market_state or {}).get("cycle_extreme_prev") or {}
+        if isinstance(prev, dict):
+            prev_j = str(prev.get("judgement") or "none")
+            if prev_j not in ("", "none") and judgement != prev_j:
+                corrects = True
+                if not note:
+                    note = f"上轮 {prev_j} → 本轮 {judgement}"
+        out = dict(result)
+        out["cycle_extreme"] = {
+            "judgement": judgement,
+            "confidence": confidence,
+            "reason": reason,
+            "corrects_previous": corrects,
+            "correction_note": note,
+        }
+        return out
 
     @staticmethod
     def _validate(result: dict) -> bool:

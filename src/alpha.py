@@ -432,6 +432,76 @@ def _record_onchain_state(sm, market_state: dict) -> dict | None:
     return summary
 
 
+def _record_cycle_extreme(sm, analysis: dict, btc_price=None, *, now=None,
+                          invalidation_pct: float = 0.20) -> dict:
+    """保存 4 年周期极值评定；对明显逆向价格自动纠错并留痕。"""
+    record = (analysis or {}).get("cycle_extreme") or {}
+    judgement = str(record.get("judgement") or "none").strip().lower()
+    if judgement not in ("none", "bottom", "top"):
+        judgement = "none"
+    confidence = str(record.get("confidence") or "low").strip().lower()
+    if confidence not in ("low", "medium", "high"):
+        confidence = "low"
+    reason = str(record.get("reason") or "").strip()[:300]
+    corrects = bool(record.get("corrects_previous", False))
+    note = str(record.get("correction_note") or "").strip()[:300]
+    prev = sm.get("cycle_extreme") or {}
+    if not isinstance(prev, dict):
+        prev = {}
+    prev_j = str(prev.get("judgement") or "none")
+    now_iso = (now or datetime.now(timezone.utc)).replace(tzinfo=None).isoformat() + "Z"
+    price = float(btc_price) if isinstance(btc_price, (int, float)) and not isinstance(btc_price, bool) else None
+    try:
+        called = float(prev.get("called_price")) if prev.get("called_price") is not None else None
+    except (TypeError, ValueError):
+        called = None
+    if prev_j in ("bottom", "top") and price is not None and called and called > 0:
+        adverse = ((prev_j == "bottom" and price <= called * (1.0 - invalidation_pct))
+                   or (prev_j == "top" and price >= called * (1.0 + invalidation_pct)))
+        if adverse:
+            corrects = True
+            if judgement == prev_j:
+                judgement = "none"
+                if not note:
+                    note = f"价格 {price:.0f} 较上次{prev_j}判定价 {called:.0f} 逆向变动超过 {invalidation_pct:.0%}，自动判定失效"
+            elif not note:
+                note = f"价格逆向变动超过 {invalidation_pct:.0%}，修正上次 {prev_j} 判断"
+    if prev_j not in ("", "none") and judgement != prev_j:
+        corrects = True
+        if not note:
+            note = f"上轮 {prev_j} → 本轮 {judgement}"
+    same = judgement == prev_j and judgement != "none"
+    val = (analysis or {}).get("valuation")
+    val_ok = isinstance(val, (int, float)) and not isinstance(val, bool)
+    state = {
+        "judgement": judgement,
+        "confidence": confidence,
+        "reason": reason,
+        "updated_at": now_iso,
+        "corrects_previous": corrects,
+        "correction_note": note,
+        "corrected_from": (prev_j if corrects and prev_j not in ("", "none")
+                           else str(prev.get("corrected_from") or "")),
+        "called_at": prev.get("called_at") if same else (now_iso if judgement != "none" else ""),
+        "called_price": prev.get("called_price") if same else (price if judgement != "none" else None),
+        "called_valuation": (prev.get("called_valuation") if same
+                             else (round(float(val), 4) if judgement != "none" and val_ok else None)),
+        "history": [],
+    }
+    history = [item for item in (prev.get("history") or []) if isinstance(item, dict)]
+    history.append({
+        "updated_at": now_iso,
+        "judgement": judgement,
+        "confidence": confidence,
+        "price": price,
+        "corrects_previous": corrects,
+        "correction_note": note,
+    })
+    state["history"] = history[-20:]
+    sm.set("cycle_extreme", state)
+    return state
+
+
 def _feature_enabled(cfg: dict, name: str) -> bool:
     """feature flag: 缺失/异常一律关闭 (Phase 回滚用)。"""
     features = (cfg or {}).get("features")
@@ -1189,6 +1259,7 @@ def run_cycle(components: dict) -> bool:
         kb = knowledge.load_knowledge_base()
         ctx = memory.get_context_for_ai()
         market_state = build_market_state(c, btc_price)
+        market_state["cycle_extreme_prev"] = sm.get("cycle_extreme") or {}
         _record_ma_state(sm, market_state)
         _record_onchain_state(sm, market_state)
         # Phase 1: 先评估当前命题, 再把成绩单+命题注入本轮 prompt (只读)
@@ -1248,6 +1319,11 @@ def run_cycle(components: dict) -> bool:
             meta = analysis.get("meta", {})
             valuation_evidence = analysis.get("valuation_evidence", "")
             label = state_of(valuation)
+            extreme_state = _record_cycle_extreme(sm, analysis, btc_price)
+            print(f"[CycleExtreme] judgement={extreme_state.get('judgement')} "
+                  f"confidence={extreme_state.get('confidence')} "
+                  f"corrects_previous={extreme_state.get('corrects_previous')}"
+                  + (f" note={extreme_state.get('correction_note')}" if extreme_state.get('correction_note') else ""))
 
             print(f"  valuation: {valuation:.2f} ({label}) confidence: {conf}")
             print(f"  evidence_scores: {json.dumps(analysis.get('evidence_scores', {}))}")
@@ -1446,6 +1522,12 @@ def run_cycle(components: dict) -> bool:
         entry_parts.append(f"估值: {describe(valuation)} "
                            f"(置信: {sm.get('valuation.confidence', 'low')})")
         entry_parts.append(f"估值依据: {analysis.get('valuation_evidence', '')}")
+        ce = analysis.get("cycle_extreme") or {}
+        if ce.get("judgement") in ("bottom", "top") or ce.get("corrects_previous"):
+            entry_parts.append(
+                f"周期极值: {ce.get('judgement') or 'none'} "
+                f"(置信 {ce.get('confidence') or 'low'}) — {ce.get('reason', '')}"
+                + (f" | 修正: {ce.get('correction_note')}" if ce.get("correction_note") else ""))
 
         s = analysis.get("signal_board", [])
         if s:
