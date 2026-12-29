@@ -85,5 +85,6 @@ def test_data_prompt_has_new_rubric():
     assert "模型维度与数据解读" in DATA_SYSTEM_PROMPT
     assert "evidence_scores(4 个维度)" in DATA_SYSTEM_PROMPT
     assert "顶级交易员持仓多空比" in DATA_SYSTEM_PROMPT
+    assert "减半周期进度" in DATA_SYSTEM_PROMPT
     assert "4 年周期" in DATA_SYSTEM_PROMPT
     assert '"horizon": "4y"' in DATA_SYSTEM_PROMPT

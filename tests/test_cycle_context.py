@@ -1,6 +1,7 @@
 """周期定位与历史类比上下文 — 单元测试 (全程离线, fake DataFeed + 合成序列)。"""
 import csv
 import gzip
+import json
 import sys
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -859,3 +860,49 @@ def test_real_payload_smoke():
     assert "C 250SMA斜率转正 (n=6" in text
     assert "D 距200SMA>20%首入 (n=31" in text
     assert len(text.splitlines()) <= 45
+
+
+def test_halving_progress_date_and_block():
+    prices = _segmented_prices()
+    start = date(2024, 1, 1)
+    bars = _dated(prices, start)
+    ctx = cycle_context.compute_cycle_context(
+        bars, _cfg(halving_date="2024-04-20"), now=date(2026, 12, 29),
+        block_height=982164)
+    hp = ctx["halving"]
+    expected_days = (date(2026, 12, 29) - date(2024, 4, 20)).days
+    assert hp["days_since_halving"] == expected_days
+    assert hp["block_height"] == 982164
+    assert hp["block_progress_pct"] == pytest.approx(67.7, abs=0.1)
+    assert hp["blocks_remaining"] == 1050000 - 982164
+    assert hp["est_days_remaining"] == pytest.approx(471.1, abs=0.5)
+    assert hp["label"] == "周期中后段"
+    assert hp["progress_pct"] == hp["block_progress_pct"]
+
+    text = cycle_context.format_cycle_context(ctx)
+    assert "减半周期进度: 67.7%" in text
+    assert "周期中后段" in text
+    assert "区块 982,164/1,050,000" in text
+    assert "历史减半:" in text
+
+    date_only = cycle_context.compute_cycle_context(
+        bars, _cfg(halving_date="2024-04-20"), now=date(2026, 12, 29))
+    hp2 = date_only["halving"]
+    assert hp2["block_height"] is None
+    assert hp2["progress_pct"] == hp2["date_progress_pct"]
+    assert hp2["progress_pct"] == pytest.approx(expected_days / 1461 * 100, abs=0.1)
+
+
+def test_load_halving_block_height_optional(tmp_path):
+    today = datetime.now(timezone.utc).date().isoformat()
+    live = tmp_path / "live.json"
+    live.write_text(json.dumps({"halving": {"block_height": 982164, "as_of": today}}),
+                    encoding="utf-8")
+    assert cycle_context._load_halving_block_height(
+        {"halving_live_file": str(live)}) == 982164
+    old = tmp_path / "old.json"
+    old.write_text(json.dumps({"halving": {"block_height": 982164, "as_of": "2020-01-01"}}),
+                   encoding="utf-8")
+    assert cycle_context._load_halving_block_height(
+        {"halving_live_file": str(old)}) is None
+    assert cycle_context._load_halving_block_height({}) is None

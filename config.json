@@ -194,7 +194,8 @@
       "b_min_drawdown": 0.3,
       "d_ratio": 0.2
     },
-    "halving_date": "2024-04-20"
+    "halving_date": "2024-04-20",
+    "halving_live_file": "data/datapack_live.json"
   },
   "dingtalk": {
     "enabled": true,

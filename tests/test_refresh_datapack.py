@@ -45,3 +45,9 @@ def test_series_change_pct_uses_lookback():
     points = [(f"2026-01-{i:02d}", 100.0 + i) for i in range(1, 22)]
     assert rd.series_change_pct(points, 20) == round((121.0 / 101.0 - 1.0) * 100.0, 4)
     assert rd.series_change_pct(points[:10], 20) is None
+
+
+def test_parse_block_height():
+    assert rd.parse_block_height("982164\n") == 982164
+    assert rd.parse_block_height("bad") is None
+    assert rd.parse_block_height("0") is None

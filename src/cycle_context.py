@@ -28,9 +28,11 @@
 取数失败 / stale / 数据不足 → 返回 None 并打印 [Cycle] 日志, 不抛异常阻塞主流程。
 历史统计样本量有限 (尤其 B), 仅作参考, 不构成短期交易信号。
 """
+import json
 import statistics
 import time
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 from src.ma_context import classify_zone, ema_series, sma_series
 
@@ -41,6 +43,10 @@ _DEFAULT_MERGE_GAP = 5
 _DEFAULT_DD_WINDOW = 180
 _DEFAULT_DD_GROUPS = ("B", "D")
 _DEFAULT_HALVING_DATE = "2024-04-20"
+_DEFAULT_CYCLE_DAYS = 1461  # 4 年名义减半周期（含闰日）
+_DEFAULT_HALVING_BLOCK = 840000
+_DEFAULT_NEXT_HALVING_BLOCK = 1050000
+_HALVING_HISTORY = ("2012-11-28", "2016-07-09", "2020-05-11", "2024-04-20")
 
 _DEFAULT_TOP_RISK = {"enabled": True, "drawdown_window_days": 90,
                      "enter_drawdown_pct": 0.10, "enter_confirm_days": 2,
@@ -453,7 +459,7 @@ def _build_analog(key, indices, mask, dates, closes, *, windows, merge_gap,
 # ---- 主计算 ----
 
 def compute_cycle_context(bars, cfg=None, *, ma_context=None, valuation=None,
-                          now=None):
+                          now=None, block_height=None):
     """从日线序列计算周期定位 + 阶段 + 趋势 + 历史类比 (纯计算, 无 IO).
 
     bars: [(YYYY-MM-DD, close, high), (YYYY-MM-DD, close) 或 close, ...] (升序);
@@ -538,6 +544,51 @@ def compute_cycle_context(bars, cfg=None, *, ma_context=None, valuation=None,
             dd_enabled=key in dd_groups)
 
     halving = _to_date(cfg.get("halving_date") or _DEFAULT_HALVING_DATE)
+    cycle_days = int(cfg.get("halving_cycle_days") or _DEFAULT_CYCLE_DAYS)
+    days_since_halving = (reference - halving).days if halving else None
+    next_halving = (_to_date(cfg.get("next_halving_date"))
+                    or (halving + timedelta(days=cycle_days) if halving else None))
+    date_progress = None
+    if days_since_halving is not None and cycle_days > 0:
+        date_progress = round(max(0.0, min(100.0, days_since_halving / cycle_days * 100.0)), 1)
+    start_block = int(cfg.get("halving_block") or _DEFAULT_HALVING_BLOCK)
+    next_block = int(cfg.get("next_halving_block") or _DEFAULT_NEXT_HALVING_BLOCK)
+    block_progress = None
+    blocks_remaining = None
+    est_days_remaining = None
+    if isinstance(block_height, int) and block_height > 0 and next_block > start_block:
+        block_progress = round(max(0.0, min(100.0, (block_height - start_block) / (next_block - start_block) * 100.0)), 1)
+        blocks_remaining = max(0, next_block - block_height)
+        est_days_remaining = round(blocks_remaining * 10.0 / 1440.0, 1)
+    progress = block_progress if block_progress is not None else date_progress
+    if progress is None:
+        halving_label = ""
+    elif progress < 25:
+        halving_label = "减半后初期"
+    elif progress < 50:
+        halving_label = "周期中前段"
+    elif progress < 75:
+        halving_label = "周期中后段"
+    elif progress < 100:
+        halving_label = "周期后段"
+    else:
+        halving_label = "周期末端/临近减半"
+    halving_progress = {
+        "halving_date": halving.isoformat() if halving else "",
+        "next_halving_date": next_halving.isoformat() if next_halving else "",
+        "cycle_days": cycle_days,
+        "days_since_halving": days_since_halving,
+        "date_progress_pct": date_progress,
+        "block_height": int(block_height) if isinstance(block_height, int) else None,
+        "halving_block": start_block,
+        "next_halving_block": next_block,
+        "block_progress_pct": block_progress,
+        "blocks_remaining": blocks_remaining,
+        "est_days_remaining": est_days_remaining,
+        "progress_pct": progress,
+        "label": halving_label,
+        "history": list(_HALVING_HISTORY),
+    }
     low_date = parsed_dates[low_index]
     ath_date = parsed_dates[ath_index]
     caveats = [
@@ -569,8 +620,9 @@ def compute_cycle_context(bars, cfg=None, *, ma_context=None, valuation=None,
             "recovery_pct": round(_pct_change(close, closes[low_index]), 2),
             "days_since_low": (reference - low_date).days if low_date else None,
             "days_since_ath": (reference - ath_date).days if ath_date else None,
-            "days_since_halving": (reference - halving).days if halving else None,
+            "days_since_halving": days_since_halving,
         },
+        "halving": halving_progress,
         "phase": phase,
         "top_risk": top_risk,
         "trend": {
@@ -653,6 +705,34 @@ def _get_daily_bars(client, cfg):
     return bars, info
 
 
+def _load_halving_block_height(cfg: dict) -> int | None:
+    """读取 refresh_datapack 写入的区块高度（失败/过期/未配置返回 None）。"""
+    raw = (cfg or {}).get("halving_live_file")
+    if not raw:
+        return None
+    path = Path(str(raw)).expanduser()
+    if not path.is_absolute():
+        path = (Path(__file__).resolve().parents[1] / path).resolve()
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        return None
+    halving = data.get("halving") if isinstance(data, dict) else None
+    if not isinstance(halving, dict):
+        return None
+    height = halving.get("block_height")
+    if isinstance(height, bool) or not isinstance(height, int) or height <= 0:
+        return None
+    as_of = str(halving.get("as_of") or "")[:10]
+    try:
+        stamp = datetime.strptime(as_of, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return height
+    if (datetime.now(timezone.utc) - stamp).days > 5:
+        return None
+    return height
+
+
 def build_cycle_context(cfg=None, client=None, *, ma_context=None, valuation=None,
                         now=None):
     """组装周期上下文: 取数 → 计算 → 缓存.
@@ -703,8 +783,10 @@ def build_cycle_context(cfg=None, client=None, *, ma_context=None, valuation=Non
     if _CONTEXT_CACHE["key"] == cache_key:
         return _CONTEXT_CACHE["value"]
 
+    block_height = _load_halving_block_height(cfg)
     context = compute_cycle_context(bars, cfg, ma_context=ma_context,
-                                    valuation=valuation_value, now=now)
+                                    valuation=valuation_value, now=now,
+                                    block_height=block_height)
     if not context:
         print("[Cycle] 周期上下文计算失败 (数据不足), 跳过")
         return None
@@ -773,6 +855,29 @@ def format_cycle_context(ctx):
         f" | 距低点 {_fmt_days(cycle.get('days_since_low'))}"
         f" | 距ATH {_fmt_days(cycle.get('days_since_ath'))}"
         f" | 距减半 {_fmt_days(cycle.get('days_since_halving'))}")
+    hp = ctx.get("halving") or {}
+    if hp:
+        progress = hp.get("progress_pct")
+        progress_text = f"{float(progress):.1f}%" if progress is not None else "?"
+        detail = []
+        if hp.get("block_height") is not None:
+            detail.append(f"区块 {hp['block_height']:,}/{hp['next_halving_block']:,}")
+            if hp.get("blocks_remaining") is not None:
+                detail.append(f"剩余 {hp['blocks_remaining']:,} 块")
+        if hp.get("days_since_halving") is not None:
+            detail.append(f"减半后第 {hp['days_since_halving']} 天")
+        if hp.get("est_days_remaining") is not None:
+            detail.append(f"预计距下次减合约 {hp['est_days_remaining']:.0f} 天")
+        elif hp.get("next_halving_date"):
+            detail.append(f"下次减半约 {hp['next_halving_date']}")
+        line = f"- 减半周期进度: {progress_text}"
+        if hp.get("label"):
+            line += f"（{hp['label']}）"
+        if detail:
+            line += " | " + " | ".join(detail)
+        if hp.get("history"):
+            line += " | 历史减半: " + "/".join(hp["history"])
+        lines.append(line)
     phase_reason = "；".join(phase.get("reasons") or []) or "?"
     lines.append(f"- 阶段: {phase.get('label') or '?'} "
                  f"(code={phase.get('code', 0)}) | 依据: {phase_reason}")

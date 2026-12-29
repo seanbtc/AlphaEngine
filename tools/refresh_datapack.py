@@ -27,6 +27,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_OUT = ROOT / "data" / "datapack_live.json"
 UA = "Mozilla/5.0 (compatible; AlphaEngine/1.0; +datapack)"
+HALVING_BLOCK = 840000
+NEXT_HALVING_BLOCK = 1050000
 
 
 def _now_iso() -> str:
@@ -135,6 +137,14 @@ def positioning_metrics(payload) -> dict:
     }
 
 
+def parse_block_height(text: str) -> int | None:
+    try:
+        height = int(str(text or "").strip())
+    except (TypeError, ValueError):
+        return None
+    return height if height > 0 else None
+
+
 def parse_fred_csv(text: str) -> list[tuple[str, float]]:
     """解析 FRED CSV 为按日期排序的 (date, value) 列表；跳过缺失值 '.'。"""
     rows: list[tuple[str, float]] = []
@@ -197,7 +207,8 @@ def series_change_pct(points: list[tuple[str, float]], lookback: int = 20) -> fl
 
 
 def collect() -> dict:
-    out = {"as_of": _now_iso(), "derivatives": {}, "macro": {}, "sources": {}}
+    out = {"as_of": _now_iso(), "derivatives": {}, "macro": {}, "halving": {},
+           "sources": {}}
 
     try:
         funding = _get_json(
@@ -258,6 +269,22 @@ def collect() -> dict:
                 out["sources"][key] = f"error:insufficient:{series_id}"
         except Exception as exc:  # noqa: BLE001
             out["sources"][key] = f"error: {type(exc).__name__}"
+
+    try:
+        height = parse_block_height(
+            _get_text("https://blockchain.info/q/getblockcount", timeout=10))
+        if height is not None:
+            out["halving"] = {
+                "block_height": height,
+                "as_of": str(out["as_of"])[:10],
+                "halving_block": HALVING_BLOCK,
+                "next_halving_block": NEXT_HALVING_BLOCK,
+            }
+            out["sources"]["halving"] = "blockchain.info"
+        else:
+            out["sources"]["halving"] = "error:empty"
+    except Exception as exc:  # noqa: BLE001
+        out["sources"]["halving"] = f"error: {type(exc).__name__}"
 
     return out
 
