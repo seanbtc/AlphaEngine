@@ -30,6 +30,8 @@ _CATEGORY_LABELS = {
     "institutional": "机构",
     "onchain": "链上",
     "derivatives": "衍生品",
+    "positioning": "仓位",
+    "structure": "结构",
     "macro": "宏观",
 }
 _DIRECTION_LABELS = {"up": "看涨", "down": "看跌", "flat": "震荡"}

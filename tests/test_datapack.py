@@ -78,7 +78,7 @@ def test_live_per_key_observation_date_marks_stale(tmp_path):
         "as_of": "2026-12-26T00:00:00Z",
         "macro": {
             "dxy_chg20": {"value": -1.2, "as_of": "2026-12-01"},
-            "spx_ret20": {"value": 2.5, "as_of": "2026-12-24"},
+            "vix": {"value": 15.0, "as_of": "2026-12-24"},
         },
     }), encoding="utf-8")
     data = datapack.collect_datapack(
@@ -86,14 +86,14 @@ def test_live_per_key_observation_date_marks_stale(tmp_path):
         now=datetime(2026, 12, 26, 12, tzinfo=timezone.utc),
     )
     dxy = data["blocks"]["macro"]["dxy_chg20"]
-    spx = data["blocks"]["macro"]["spx_ret20"]
+    vix = data["blocks"]["macro"]["vix"]
     assert dxy["source"] == "live"
     assert dxy["as_of"] == "2026-12-01"
     assert dxy["age_days"] > 12
     assert "macro.dxy_chg20" in data["quality"]["stale"]
-    assert spx["source"] == "live"
-    assert spx["as_of"] == "2026-12-24"
-    assert "macro.spx_ret20" not in data["quality"]["stale"]
+    assert vix["source"] == "live"
+    assert vix["as_of"] == "2026-12-24"
+    assert "macro.vix" not in data["quality"]["stale"]
     assert data["quality"]["fresh"] == 1
 
 
@@ -102,13 +102,13 @@ def test_live_per_key_old_date_not_rejected_by_file_age(tmp_path):
     live_file = tmp_path / "live.json"
     live_file.write_text(json.dumps({
         "as_of": "2026-12-26T00:00:00Z",
-        "onchain_supplement": {"hash_z90": {"value": 1.5, "as_of": "2026-11-01"}},
+        "derivatives": {"top_pos_ls": {"value": 1.5, "as_of": "2026-11-01"}},
     }), encoding="utf-8")
     data = datapack.collect_datapack(
         {"factor_dir": str(tmp_path / "missing"), "live_file": str(live_file)},
         now=datetime(2026, 12, 26, 12, tzinfo=timezone.utc),
     )
-    item = data["blocks"]["onchain_supplement"]["hash_z90"]
+    item = data["blocks"]["derivatives"]["top_pos_ls"]
     assert item["value"] == 1.5
     assert item["source"] == "live"
-    assert "onchain_supplement.hash_z90" in data["quality"]["stale"]
+    assert "derivatives.top_pos_ls" in data["quality"]["stale"]

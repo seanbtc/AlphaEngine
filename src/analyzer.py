@@ -30,6 +30,11 @@ from src.valuation import is_valid
 # AI 输出白名单: evidence_scores 仅 5 个证据维度; 额外顶层字段容忍 (signal_board 等可选字段).
 _EVIDENCE_CATEGORY_WHITELIST = ("profitability", "institutional", "onchain",
                                 "derivatives", "macro")
+_DATA_EVIDENCE_CATEGORIES = ("profitability", "positioning", "macro", "structure")
+_EVIDENCE_CATEGORY_SETS = (
+    frozenset(_EVIDENCE_CATEGORY_WHITELIST),
+    frozenset(_DATA_EVIDENCE_CATEGORIES),
+)
 _AUDIT_SOURCE_TYPES = ("retrieved", "remembered", "inferred")
 _FORECAST_DIRECTIONS = ("up", "down", "flat")
 _FORECAST_HORIZONS = (30, 90)
@@ -323,6 +328,141 @@ SYSTEM_PROMPT = _PROMPT_BASE + THESIS_PROMPT_SECTION + _PROMPT_TAIL
 PROMPT_HASH = hashlib.sha256(SYSTEM_PROMPT.encode("utf-8")).hexdigest()[:12]
 
 
+# --------------------------------------------------------------------------------------
+# 数据驱动 prompt（2026-12 模型重构：不依赖推文，输入全部为免费自采结构化数据）
+# --------------------------------------------------------------------------------------
+
+_DATA_PROMPT_BASE = """你是 AlphaEngine 的长期估值分析师。你的唯一任务是基于系统自行采集的免费日频数据，输出一个 0–1 的市场估值分（valuation）：0 = 极度低估，1 = 极度高估。评估尺度是 1–2 年，不是短线方向。
+
+## 估值口径 (10 档, 必须遵守)
+
+| Alpha | 档位 | 含义 / 历史参照 |
+|------|------|------|
+| 0.00–0.10 | 极端投降 | 历史级投降底 (2018-12 / 2022-06 类): 多维极值共振向下, 价格远低于全网成本 |
+| 0.10–0.20 | 深度低估 | 深度恐慌底 (2020-03 / 2022-11 类): 投降/亏损兑现/机构撤离到极致 |
+| 0.20–0.30 | 低估 | 历史底部区域 (长期低点附近): 多数维度偏便宜 |
+| 0.30–0.40 | 偏低估 | 普通周期低点 / 早期积累: 低估证据占优但未到极值 |
+| 0.40–0.50 | 中性偏下 | 观察区: 便宜与昂贵证据接近 |
+| 0.50–0.60 | 中性偏上 | 不追区: 多数维度略偏贵 |
+| 0.60–0.70 | 偏贵 | 减少新买: 获利了结/杠杆偏热/资金流入放缓 |
+| 0.70–0.80 | 高估 | 派发区: 多数维度偏昂贵 |
+| 0.80–0.90 | 极度高估 | 牛市后段: MVRV/NUPL 极端, 长期持有者派发 |
+| 0.90–1.00 | 泡沫 / 狂热 | 历史级泡沫顶 (2021-04 / 2025-01 类): 多维极值共振向上 |
+
+使用要求:
+- 估值由证据决定, 不预设必须落在哪个区间; 0.35–0.55 是正常区间, 证据中性时停在该区间是正确结果。
+- 0.20 是历史底部区域, 0.80 是历史顶部区域; 0.35 是普通周期低点, 0.50 是中性, 0.65 是明显高估。
+- 若证据确实达到历史级底部/顶部, 才输出 ≤0.05 / ≥0.95; 不要用 0.2/0.8 代替极值。
+- 单维度极值最多推到 0.25/0.75。
+- 极端值阶梯: ≥3 个维度有内容 → 可给 <0.20/>0.80; ≥3 个维度极值共振 → 可给 <0.15/>0.85; 历史级底部/顶部 (≤0.05/≥0.95) 需要 ≥4 个维度极值共振 + 历史类比。
+
+## 估值方法
+- valuation 回答"当前市场相对其内在价值贵还是便宜", 不是短期价格方向, 不是仓位建议, 不是牛熊阶段标签。
+- 每轮独立评估"此刻"的市场: 不被上一轮估值锚定, 也不做时间外推 (没有新证据就不改分)。
+- 证据必须跨维度: 4 个维度至少 3 个有内容, 才可给出 <0.20 或 >0.80 的极端值。
+- 多空证据相互矛盾或数据不足时, 取值靠近 0.50, 并在 valuation_evidence 中明确说明分歧点。
+- 估值变动幅度要与证据变动幅度成比例: 没有新数据时小幅微调或保持不变。
+- 估值与价格结构背离时 (例如价格在 200SMA 上方但估值仍偏低), 需说明原因。
+
+## 模型维度与数据解读
+
+输入数据全部由系统免费源采集；每一块带 as_of/过期标记，DataPack 带覆盖率/缺失/过期清单。不要编造数据中没有的数字。
+
+1. profitability（盈利/估值，核心）：MVRV-Z（低/负=便宜，高=昂贵）；盈利供应占比（低=亏损兑现/便宜，高=获利盘重/昂贵）；投降指数（0–100，自算 proxy，仅辅助：≥80 极端投降、60–80 高位压力、40–60 中等、<40 低；高投降不等于立即反转）。AHR999/周期锚在 structure 中提供交叉校验。
+2. positioning（仓位/杠杆）：资金费年化（高正=多头拥挤/杠杆昂贵，负=空头拥挤/投降）；OI 水平 Z30（高=杠杆拥挤，低=去杠杆）；顶级交易员持仓多空比（越高=顶级交易员持仓越偏多，历史极端偏高对 90–365 天未来收益偏负向；结合 30d 分位与变化，不单独作为短线信号）。
+3. macro（宏观/流动性）：实际利率（高/上行=压制估值）；DXY 20d 变化（美元走强=流动性收紧）；VIX（高=风险厌恶/压力，极端恐慌也可能对应底部区域，不能单独判断便宜）。
+4. structure（价格/周期）：日线均线结构（200/250SMA、均线斜率、价格偏离、区间/趋势）、AHR999→周期锚 alpha_ref、周期阶段/历史类比/顶部风险/回撤。只用于 1–2 年估值与历史位置，不构成短期择时信号。
+
+## 数据质量与置信度 (valuation_confidence)
+
+数据质量由程序硬约束，同时你必须在 confidence_reason 说明理由:
+- high：至少 3/4 维度证据方向一致且无足以改变结论的反向证据；DataPack 覆盖率 ≥75%、过期 <2 项、缺失 <2 项，且核心 onchain 数据未过期。必须写出支持维度与关键一致性证据。
+- medium：有 3 个维度但存在明显分歧，或 DataPack 覆盖率 40%–75%，或少量数据过期/缺失使证据链不完整，或 onchain 数据过期。
+- low：证据严重冲突/方向不明，或 DataPack 覆盖率 <40%，或关键数据缺失/过期导致无法判断；跨档交叉验证不一致时程序也会降为 low。
+- 硬上限：DataPack 覆盖率 <0.75 或过期 ≥2 项或缺失 ≥2 项时最多 medium；覆盖率 <0.4 时最多 low；onchain stale 时最多 medium。
+- 置信度表示对当前 valuation 判断的证据强度，不是短期方向；每轮按本轮证据重新判定，不要因为上一轮是 medium 就机械保持。
+
+## 证据评分 (evidence_scores)
+
+为每个维度打分 [-1.0 到 +1.0]（+1 表示该维度强烈指向市场低估/便宜，-1 表示强烈指向高估/昂贵，0 中性）:
+- profitability, positioning, macro, structure 四个维度必须全部给出数值。
+- 评分方向必须与 valuation 一致：总分偏正 → valuation 应偏低；总分偏负 → valuation 应偏高。
+- 没有数据的维度可以给 0，但需在 valuation_evidence/confidence_reason 中说明。
+
+"""
+
+_DATA_PROMPT_TAIL_HEAD = """
+## 输出格式 (严格 JSON)
+{
+  "date": "YYYY-MM-DD",
+  "valuation": 0.62,
+  "valuation_confidence": "high|medium|low",
+  "valuation_evidence": "引用具体数据/日期说明为何是这个估值 (必须引用至少 2 个维度的数据)",
+  "data_coverage": 0.86,
+  "disconfirming": ["与当前估值相反的证据1", "证据2"],
+  "confidence_reason": "按证据一致性/主要分歧/数据覆盖说明为何是该档位",
+  "horizon": "1-2y",
+  "summary": "一句话总结核心信息 (含具体数据)",
+  "evidence_scores": {
+    "profitability": 0.3,
+    "positioning": -0.2,
+    "macro": -0.1,
+    "structure": 0.2
+  },
+  "signal_board": [
+    {
+      "category": "profitability",
+      "name": "MVRV-Z",
+      "signal": 0.4,
+      "detail": "MVRV-Z -0.39@2026-12-28, 盈利供应占比 54.2%",
+      "source": "onchain.mvrv_z@2026-12-28",
+      "source_type": "retrieved"
+    }
+  ],
+  "forecast": {
+    "horizon_days": 90,
+    "direction": "up",
+    "price_low": 50000,
+    "price_high": 75000,
+    "confidence": 0.55,
+    "hit_probability": 0.65,
+    "basis": ["datapack.top_pos_ls@2026-12-29", "onchain.mvrv_z@2026-12-28"]
+  },
+"""
+
+_DATA_PROMPT_TAIL_REST = """  "tweet_draft": "适合对外发布的简短摘要 (≤277字符, 中文; 可省略)",
+  "risks": ["风险1"],
+  "meta": {
+    "analysis_quality": 8,
+    "unrecognized_topics": [],
+    "deprecated_terms": [],
+    "threshold_drift_suspected": false,
+    "note": ""
+  }
+}
+
+## 关键规则
+- 只使用输入数据中出现的数字/日期；不要编造、不要引用数据中不存在的指标。
+- 没提到的指标不要出现在 evidence_scores 或 signal_board 中；数据缺失/过期必须显式说明。
+- valuation 必须是 0~1 的数字 (可带小数)，不是百分比。
+- valuation、valuation_confidence、valuation_evidence、evidence_scores(4 个维度)、summary 为必需字段，缺一不可。
+- valuation 与 evidence_scores 方向必须一致；冲突时以 valuation_evidence 的解释为准并降低 valuation_confidence。
+- data_coverage 填 DataPack 的实际覆盖率；若未提供可省略或填 null。
+- disconfirming 至少 1 条 (没有则写“无”)，列出与当前估值相反的证据；不要只列支持证据。
+- valuation 是 1–2 年估值，不是 30/90 天方向；不要用短期 forecast 替代 valuation。
+- signal_board 最多 5 条，detail ≤60 字，必须带具体数字/日期；每条必须带 source_type:
+  - retrieved：来自本轮数据/知识库/均线/周期上下文，必须带 source（用数据字段路径@日期，如 "datapack.top_pos_ls@2026-12-29"）；
+  - remembered / inferred：不要求 source，但必须真实来自模型知识或推理。
+- forecast.basis 同样用数据字段路径@日期或 recalled/inferred 标注来源；无法判断时 forecast 置 null。
+- summary 和 signal_board detail 禁止“有所回升/明显增强/资金流出”这类无数字措辞，必须写具体数值/百分比/价位/日期。
+- 对外文案 (summary/tweet_draft) 避免交易平台品牌名（如 Binance/Coinbase/OKX 等，含大小写变体），用中文通用表述。
+- 输出精炼: risks ≤2 条；不要输出任何 JSON 以外的文字。
+"""
+
+_DATA_PROMPT_TAIL = _DATA_PROMPT_TAIL_HEAD + _THESIS_JSON_BLOCK + _DATA_PROMPT_TAIL_REST
+_DATA_PROMPT_NO_THESIS = _DATA_PROMPT_BASE + _DATA_PROMPT_TAIL_HEAD + _DATA_PROMPT_TAIL_REST
+DATA_SYSTEM_PROMPT = _DATA_PROMPT_BASE + THESIS_PROMPT_SECTION + _DATA_PROMPT_TAIL
+
 def _config_int(cfg: dict, key: str, default: int, minimum: int) -> int:
     """读取整数配置: 非法值回退 default, 结果不低于 minimum."""
     try:
@@ -429,8 +569,13 @@ class Analyzer:
         # Phase 门控: features.thesis=false 时 prompt 去掉 thesis 契约, 输出也不再归一
         # (由 init_components 把 feature flag 并入 ai_service 配置)
         self.thesis_enabled = bool(cfg.get("thesis_enabled", True))
-        self.system_prompt = (SYSTEM_PROMPT if self.thesis_enabled
-                              else _PROMPT_NO_THESIS)
+        self.data_only = bool(cfg.get("data_only", False))
+        if self.data_only:
+            self.system_prompt = (DATA_SYSTEM_PROMPT if self.thesis_enabled
+                                  else _DATA_PROMPT_NO_THESIS)
+        else:
+            self.system_prompt = (SYSTEM_PROMPT if self.thesis_enabled
+                                  else _PROMPT_NO_THESIS)
         # prompt/模型版本 (可追溯): prompt_hash 为当前生效 prompt 的指纹;
         # last_call_* 在 _call_api 成功时更新 (模型取自 AIService 响应, 温度为请求值)
         self.prompt_hash = hashlib.sha256(
@@ -664,7 +809,8 @@ class Analyzer:
                   f"{', '.join(dropped[:5])}{'...' if len(dropped) > 5 else ''}")
         return kept
 
-    def _format_market_state(self, market_state: dict | None) -> str:
+    def _format_market_state(self, market_state: dict | None,
+                             include_market_reference: bool = True) -> str:
         """把当前估值状态格式化为给 AI 的上下文锚点."""
         if not market_state:
             return ""
@@ -681,12 +827,12 @@ class Analyzer:
             parts.append(f"- 近7天价格变化: {market_state['price_change_7d']:+.2f}%")
         if market_state.get("price_change_30d") is not None:
             parts.append(f"- 近30天价格变化: {market_state['price_change_30d']:+.2f}%")
-        ref_lines = self._format_market_reference(market_state)
+        ref_lines = self._format_market_reference(market_state) if include_market_reference else []
         if ref_lines:
             parts.append("")
-            parts.append("## 外部估值参考 (只作交叉验证, 不覆盖推文证据)")
+            parts.append("## 外部估值参考 (只作交叉验证, 不覆盖主证据)")
             parts.extend(ref_lines)
-            parts.append("- 以上指标只能作为证据之一; 与推文证据冲突时在 valuation_evidence 说明; "
+            parts.append("- 以上指标只能作为证据之一; 与主证据冲突时在 valuation_evidence 说明; "
                          "不要单独用 F&G/AHR999/200MA 决定 valuation。")
         text = ""
         if parts:
@@ -811,16 +957,19 @@ class Analyzer:
             print("[Analyzer] Cannot run: AI 服务已禁用 (ai_service.enabled=false)")
             return None
 
-        # 过滤非 BTC 主题推文 (降噪)
-        new_tweets = self._filter_btc_tweets(new_tweets)
-        if not new_tweets:
-            print("[Analyzer] 过滤后无推文, 跳过分析")
-            return None
-
-        # 抓取外链页面, 丰富推文内容 (仅当传正文时才有意义)
-        if self.send_tweet_content:
-            new_tweets = self._enrich_with_pages(new_tweets)
-        tweets_text = self._format_tweets(new_tweets)
+        if self.data_only:
+            new_tweets = []
+            tweets_text = ""
+        else:
+            # 过滤非 BTC 主题推文 (降噪)
+            new_tweets = self._filter_btc_tweets(new_tweets)
+            if not new_tweets:
+                print("[Analyzer] 过滤后无推文, 跳过分析")
+                return None
+            # 抓取外链页面, 丰富推文内容 (仅当传正文时才有意义)
+            if self.send_tweet_content:
+                new_tweets = self._enrich_with_pages(new_tweets)
+            tweets_text = self._format_tweets(new_tweets)
 
         kb_section = ""
         if knowledge_base:
@@ -839,9 +988,19 @@ class Analyzer:
         if len(mem_section) > remaining2:
             mem_section = mem_section[:remaining2] + "\n...(记忆过长, 已截断)\n"
 
-        state_section = self._format_market_state(market_state)
+        state_section = self._format_market_state(
+            market_state, include_market_reference=not self.data_only)
 
-        user_msg = f"""## 历史记忆上下文
+        if self.data_only:
+            user_msg = f"""## 历史记忆上下文
+
+{mem_section}
+
+{kb_section}
+{state_section}
+"""
+        else:
+            user_msg = f"""## 历史记忆上下文
 
 {mem_section}
 
@@ -853,13 +1012,16 @@ class Analyzer:
 """
 
         # 多模态: 收集图片
-        images = self._gather_images(new_tweets) if self.vision_enabled else []
-        use_vision = self.vision_enabled and bool(images)
+        images = self._gather_images(new_tweets) if (self.vision_enabled and not self.data_only) else []
+        use_vision = self.vision_enabled and bool(images) and not self.data_only
         if use_vision:
             print(f"[Analyzer] 使用视觉(多模态)评估 (purpose={self.vision_purpose}), 附带 {len(images)} 张图片")
 
-        print(f"[Analyzer] Input: {len(user_msg)} chars, {len(new_tweets)} tweets"
-              f"{f', {len(images)} images' if images else ''}")
+        if self.data_only:
+            print(f"[Analyzer] Input: {len(user_msg)} chars, data_only")
+        else:
+            print(f"[Analyzer] Input: {len(user_msg)} chars, {len(new_tweets)} tweets"
+                  f"{f', {len(images)} images' if images else ''}")
 
         # 图片失败降级: 若因图片下载导致 400, 去掉图片用纯文本模型重试一次
         image_fallback_done = False
@@ -914,8 +1076,13 @@ class Analyzer:
         missing = quality.get("missing") or []
         if coverage < 0.40:
             cap = 0
-        elif coverage < 0.75 or len(stale) >= 4 or len(missing) >= 5:
+        elif coverage < 0.75 or len(stale) >= 2 or len(missing) >= 2:
             cap = 1
+        onchain = (market_state or {}).get("onchain") or {}
+        onchain_stale = bool(onchain.get("stale")) or (
+            bool(onchain) and not onchain.get("available", True))
+        if onchain_stale:
+            cap = min(cap, 1)
         current = result.get("valuation_confidence")
         current_rank = rank.get(current, 1)
         updated = dict(result)
@@ -929,6 +1096,7 @@ class Analyzer:
                 "missing_count": len(missing),
                 "stale": list(stale[:8]),
                 "missing": list(missing[:8]),
+                "onchain_stale": onchain_stale,
                 "from": current,
                 "to": updated["valuation_confidence"],
             }
@@ -961,11 +1129,12 @@ class Analyzer:
         if not isinstance(scores, dict):
             print(f"[Analyzer] VALIDATION: evidence_scores not a dict: {type(scores)}")
             return False
-        if len(scores) < 5:
-            print(f"[Analyzer] VALIDATION: evidence_scores incomplete ({len(scores)}/5)")
+        if frozenset(scores.keys()) not in _EVIDENCE_CATEGORY_SETS:
+            print(f"[Analyzer] VALIDATION: evidence_scores keys invalid: {sorted(scores.keys())}")
             return False
+        allowed_categories = set(_EVIDENCE_CATEGORY_WHITELIST) | set(_DATA_EVIDENCE_CATEGORIES)
         for cat, score in scores.items():
-            if cat not in _EVIDENCE_CATEGORY_WHITELIST:
+            if cat not in allowed_categories:
                 print(f"[Analyzer] VALIDATION: unknown evidence category: {cat!r}")
                 return False
             try:

@@ -200,6 +200,7 @@ def init_components(cfg: dict):
     ai_cfg["cross_check"] = (cfg.get("valuation") or {}).get("cross_check") or {}
     # Phase 1 门控: thesis=false 时 prompt/输出契约回到旧版 (config 注释"关闭即回退")
     ai_cfg["thesis_enabled"] = _feature_enabled(cfg, "thesis")
+    ai_cfg["data_only"] = bool((cfg.get("ai_service") or {}).get("data_only", False))
     analyzer = Analyzer(ai_cfg)
     knowledge = Knowledge(cfg.get("knowledge", {}), data_dir, analyzer)
 
@@ -1073,6 +1074,7 @@ def run_cycle(components: dict) -> bool:
     sm = c["state"]
     fetcher = c["fetcher"]
     analyzer = c["analyzer"]
+    data_only = bool(getattr(analyzer, "data_only", False))
     knowledge = c["knowledge"]
     datafeed = c["datafeed"]
     dingtalk = c["dingtalk"]
@@ -1140,6 +1142,10 @@ def run_cycle(components: dict) -> bool:
     print("\n--- Fetch ---")
     if locked:
         print("[Fetch] Skipped (analysis lock)")
+    elif data_only:
+        # 数据驱动模式：不依赖推文；估值由免费结构化数据触发
+        fetched_ok = True
+        print("[Fetch] Skipped (data_only)")
     else:
         sched_cfg = cfg.get("schedule", {}) or {}
         try:
@@ -1169,13 +1175,15 @@ def run_cycle(components: dict) -> bool:
                     new_tweets = []
 
     # 2.5 失败推文重放: 队列非空时从 tweets.jsonl 取回并与当轮新推文合并
-    new_tweets = _merge_pending_replay(c, new_tweets, locked)
+    if not data_only:
+        new_tweets = _merge_pending_replay(c, new_tweets, locked)
 
     has_analysis = False
     analysis = None
-    idle_cycle = not new_tweets
+    run_analysis = (bool(new_tweets) or data_only) and not locked
+    idle_cycle = not run_analysis
 
-    if new_tweets:
+    if run_analysis:
         # 3. 分析 (只在有新推文/重放推文时)
         print("\n--- Analyze ---")
         kb = knowledge.load_knowledge_base()
@@ -1208,7 +1216,7 @@ def run_cycle(components: dict) -> bool:
             sm.set("runtime.last_deepseek_at", datetime.now(timezone.utc).replace(tzinfo=None).isoformat() + "Z")
             _record_ai_call_meta(sm, analyzer)
             pending_store = c.get("pending")
-            if pending_store is not None:
+            if pending_store is not None and not data_only:
                 try:
                     # 只移除真正被处理的 (进入 prompt 窗口 + 被 BTC 过滤);
                     # 未进 20 条窗口的保留队列下轮重试 (防静默丢推文)
@@ -1339,7 +1347,7 @@ def run_cycle(components: dict) -> bool:
             idle_cycle = True
         else:
             print("  Analysis failed, skipping valuation update.")
-            stats = _enqueue_pending_analysis(c, new_tweets, "analysis_failed")
+            stats = _enqueue_pending_analysis(c, new_tweets, "analysis_failed") if not data_only else {}
             detail = "AI 分析失败"
             if stats.get("total") is not None:
                 detail += (f", {stats.get('added', 0)} 条入重放队列 "
@@ -1555,11 +1563,15 @@ def _run_test_ai(c: dict, urls_only: bool = False):
         analyzer.send_tweet_content = False
         analyzer.vision_enabled = False
 
-    # 1. 读取 x.com 推文 (不落盘)
-    tweets = fetcher.preview_live()
-    if not tweets:
-        print("[Test-AI] 没有读取到推文, 退出")
-        return
+    # 1. 读取输入：data_only 模式不抓推文，直接用免费结构化数据
+    if getattr(analyzer, "data_only", False):
+        tweets = []
+        print("[Test-AI] data_only 模式: 跳过推文抓取，使用免费结构化数据")
+    else:
+        tweets = fetcher.preview_live()
+        if not tweets:
+            print("[Test-AI] 没有读取到推文, 退出")
+            return
 
     # 2. 组装上下文 (只读, 不修改)
     ctx = memory.get_context_for_ai()

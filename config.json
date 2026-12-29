@@ -16,7 +16,9 @@
     "max_tokens": 16384,
     "timeout_seconds": 120,
     "max_input_chars": 30000,
-    "_note_vision": "推文夹带图片时走多模态 (vision purpose) 读取图片; vision_enabled=false 则只用文本。引用外链页面抓取由 max_links_per_tweet 控制",
+    "data_only": true,
+    "_note_data_only": "数据驱动模式 (2026-12 模型重构): true=不依赖推文/不抓取推文, 每轮定时直接用免费结构化数据评估; false=旧版推文驱动 (保留兼容/回滚)。",
+    "_note_vision": "旧推文模式使用: 推文夹带图片时走多模态 (vision purpose) 读取图片; data_only=true 时不使用",
     "vision_enabled": true,
     "max_images_per_request": 6,
     "max_links_per_tweet": 2,
@@ -225,14 +227,14 @@
     "enabled": true
   },
   "onchain_context": {
-    "_note": "链上日频数据（研究层产物，只读）：MVRV/MVRV-Z/NUPL/SOPR/STH-SOPR/LTH-SOPR/Realized Price/盈利供应/UTXO盈利/交易所净流/盈利供应RSI30/STH-SOPR偏离/价格-200MA偏离。数据由 research/alpha_onchain 生成到 KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz。enabled=true 时只把原始/透明派生指标注入 prompt 与 state，由 AI 独立评估；不提供综合评分/regime/Goldilocks/权重（prompt_include_scores=false）。失败/过期 fail-open，不直接改 valuation 或下单。source_path 相对工作区根目录解析；stale_hours 超时标记 stale。",
+    "_note": "链上日频数据（研究层产物，只读）：完整数据由 research/alpha_onchain 生成到 KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz。2026-12 模型精简后 prompt 只注入核心项（MVRV-Z、盈利供应占比、投降指数），其余字段保留在 state/审计但不注入模型；由 AI 独立评估，不提供综合评分/regime/Goldilocks/权重（prompt_include_scores=false）。失败/过期 fail-open，不直接改 valuation 或下单。source_path 相对工作区根目录解析；stale_hours 超时标记 stale。",
     "enabled": true,
     "source_path": "KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz",
     "stale_hours": 72,
     "prompt_include_scores": false
   },
   "datapack": {
-    "_note": "定量数据包：衍生品/宏观/稳定币/链上活动补充。优先读 data/datapack_live.json（tools/refresh_datapack.py 生成），缺失时回退 KlinesData/FACTORS/1d 研究因子；只注入 prompt 与 state，由 AI 独立评估。覆盖/过期/缺失会在 prompt 的 data quality 行标注；失败 fail-open。factor_dir/live_file 相对工作区根目录解析。",
+    "_note": "定量数据包（2026-12 精简为核心项）：衍生品/仓位（资金费年化、OI Z30、顶级交易员持仓多空比）+ 宏观（实际利率、DXY 20d、VIX）。优先读 data/datapack_live.json（tools/refresh_datapack.py 生成），缺失时回退 KlinesData/FACTORS/1d 研究因子；覆盖/过期/缺失在 prompt 与日志标注；失败 fail-open。",
     "enabled": true,
     "factor_dir": "KlinesData/FACTORS/1d",
     "live_file": "AlphaEngine/data/datapack_live.json",

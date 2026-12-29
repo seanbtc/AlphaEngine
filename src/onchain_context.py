@@ -232,27 +232,21 @@ def format_onchain_context(context: dict | None) -> str:
 
     stale = " | **数据已过期**" if context.get("stale") else ""
     lines = [
-        "## 链上日频数据（原始指标，供 AI 独立评估）",
+        "## 链上估值核心（日频，供 AI 独立评估）",
         f"- as_of: {context.get('as_of')}{stale}",
-        f"- MVRV: {_fmt('mvrv')} | MVRV Z: {_fmt('mvrv_z', 3)} | NUPL: {_fmt('nupl', 3)} | "
-        f"SOPR: {_fmt('sopr')} | STH-SOPR: {_fmt('sth_sopr')} | LTH-SOPR: {_fmt('lth_sopr')}",
-        f"- Realized Price: {_money('realized_price')} | 盈利供应占比: {_fmt('supply_profit_pct', 4)}% | "
-        f"UTXO 盈利占比: {_fmt('utxo_profit_pct', 4)}% | 交易所净流: {_money('exchange_netflow_usd')}",
-        f"- 盈利供应 RSI30: {_fmt('profit_rsi30', 3)} | STH-SOPR 30日偏离: {_pct('sth_sopr_dev30')} | "
-        f"STH-SOPR z30: {_fmt('sth_sopr_z30', 3)} | NUPL 30日波动: {_fmt('nupl_vol30', 3)}",
-        f"- 价格/200MA 偏离: {_pct('price_to_sma200')}",
+        f"- MVRV-Z: {_fmt('mvrv_z', 3)} | 盈利供应占比: {_fmt('supply_profit_pct', 4)}%",
     ]
     cap_index = context.get("capitulation_index")
     if cap_index is not None:
         lines.append(
             f"- 投降指数（自算 proxy，0–100，越高越接近投降/卖方耗尽）: "
             f"{float(cap_index):.1f} · {context.get('capitulation_label') or '—'}"
-            "（权重：MVRV-Z 25 / NUPL 20 / 盈利供应 20 / 200MA偏离 15 / "
-            "STH-SOPR 10 / 盈利RSI30 10；缺失项按可用权重归一；仅辅助参考）"
+            "（由 MVRV-Z/NUPL/盈利供应/200MA偏离/STH-SOPR/盈利RSI 透明合成，"
+            "缺失项按可用权重归一；仅辅助参考，不直接决定估值/不作用于交易闸门）"
         )
     lines.append(
-        "- 说明：以上为原始或透明派生指标与自算投降 proxy；本块不提供研究综合评分/regime/Goldilocks 标签，"
-        "由 AI 结合推文与外部参考独立判断（投降指数不直接决定估值/不作用于交易闸门）。"
+        "- 说明：本块已裁掉重复或低增量的链上指标（NUPL 与 MVRV 单调同源；"
+        "SOPR/交易所净流/网络活跃等保留在审计数据但不注入模型）。"
     )
     if cap_index is not None:
         lines.append(

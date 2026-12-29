@@ -93,9 +93,9 @@ def test_format_context_and_summary(tmp_path):
     ctx = load_onchain_context({"source_path": str(path), "prompt_include_scores": False},
                                now=datetime(2024, 1, 2, tzinfo=timezone.utc))
     text = format_onchain_context(ctx)
-    assert "链上日频数据" in text
-    assert "MVRV" in text
-    assert "交易所净流" in text
+    assert "链上估值核心" in text
+    assert "MVRV-Z" in text
+    assert "盈利供应占比" in text
     # 默认不给非 AI 评分/状态标签
     assert "链上分数" not in text
     assert "GOLDILOCKS" not in text
@@ -164,8 +164,8 @@ def test_analyzer_market_state_includes_onchain_block(tmp_path):
         "valuation_label": "中性偏下",
         "onchain": ctx,
     })
-    assert "链上日频数据" in text
-    assert "MVRV" in text
+    assert "链上估值核心" in text
+    assert "MVRV-Z" in text
     assert "链上分数" not in text
 
 

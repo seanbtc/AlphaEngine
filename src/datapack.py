@@ -29,72 +29,31 @@ _DEFAULT_LIVE_FILE = _REPO_ROOT / "AlphaEngine" / "data" / "datapack_live.json"
 # unit: pct(百分数显示) / bps / num / z
 # scale: 本地值 -> 显示值的乘数（0.005 -> 0.5% 用 100）
 _SPECS: tuple[dict[str, Any], ...] = (
-    # 衍生品 / 杠杆
+    # 衍生品 / 仓位（只保留经历史验证有稳定增量的核心项）
     {"block": "derivatives", "key": "funding_ann", "file": "fund_ann.csv.gz",
      "label": "资金费年化", "unit": "pct", "scale": 1.0,
-     "z_file": "fund_z30.csv.gz", "stale_days": 2},
-    {"block": "derivatives", "key": "funding_cum7", "file": "fund_cum7.csv.gz",
-     "label": "资金费7d累计", "unit": "pct", "scale": 100.0,
-     "z_file": None, "stale_days": 2},
-    {"block": "derivatives", "key": "oi_chg_z30", "file": "dv_oi_chg_z30.csv.gz",
-     "label": "OI变化Z30", "unit": "z", "scale": 1.0,
      "z_file": None, "stale_days": 2},
     {"block": "derivatives", "key": "oi_level_z30", "file": "dv_oi_z30.csv.gz",
      "label": "OI水平Z30", "unit": "z", "scale": 1.0,
      "z_file": None, "stale_days": 2},
-    {"block": "derivatives", "key": "basis_bps", "file": "dv_basis_bps.csv.gz",
-     "label": "基差", "unit": "bps", "scale": 1.0,
-     "z_file": "dv_basis_z30.csv.gz", "stale_days": 2},
-    # 宏观 / 流动性
-    # DTWEXBGS（FRED H.10）周更且周末有发布滞后，12 天内视为新鲜；超过则标 stale
+    {"block": "derivatives", "key": "top_pos_ls", "file": "top_pos_ls.csv.gz",
+     "label": "顶级交易员持仓多空比", "unit": "num", "scale": 1.0,
+     "z_file": None, "stale_days": 3},
+    # 宏观 / 流动性（美元、实际利率、风险偏好；去掉与 US10Y 重复的指标与弱项）
     {"block": "macro", "key": "dxy_chg20", "file": "macro_dxy_chg20.csv.gz",
      "label": "DXY 20d变化", "unit": "pct", "scale": 1.0,
      "z_file": None, "stale_days": 12},
-    {"block": "macro", "key": "dgs10", "file": "macro_dgs10.csv.gz",
-     "label": "US10Y", "unit": "pct", "scale": 1.0,
-     "z_file": None, "stale_days": 7},
     {"block": "macro", "key": "real_yield", "file": "macro_real_yield.csv.gz",
      "label": "实际利率", "unit": "pct", "scale": 1.0,
      "z_file": None, "stale_days": 7},
-    {"block": "macro", "key": "slope_2s10s", "file": "macro_slope_2s10s.csv.gz",
-     "label": "2s10s利差", "unit": "num", "scale": 1.0,
-     "z_file": None, "stale_days": 7},
-    {"block": "macro", "key": "spx_ret20", "file": "macro_spx_ret20.csv.gz",
-     "label": "SPX 20d变化", "unit": "pct", "scale": 1.0,
-     "z_file": "macro_spx_z90.csv.gz", "stale_days": 7},
     {"block": "macro", "key": "vix", "file": "macro_vix.csv.gz",
      "label": "VIX", "unit": "num", "scale": 1.0,
-     "z_file": "macro_vix_z90.csv.gz", "stale_days": 7},
-    # 稳定币 / 场内流动性
-    {"block": "stablecoin", "key": "chg7", "file": "stbl_chg7.csv.gz",
-     "label": "稳定币7d变化", "unit": "pct", "scale": 100.0,
-     "z_file": None, "stale_days": 3},
-    {"block": "stablecoin", "key": "chg30", "file": "stbl_chg30.csv.gz",
-     "label": "稳定币30d变化", "unit": "pct", "scale": 100.0,
-     "z_file": None, "stale_days": 3},
-    {"block": "stablecoin", "key": "supply_z90", "file": "stbl_z90.csv.gz",
-     "label": "稳定币供应Z90", "unit": "z", "scale": 1.0,
-     "z_file": None, "stale_days": 3},
-    # 链上活动补充（z90）
-    {"block": "onchain_supplement", "key": "hash_z90", "file": "onchain_hash_z90.csv.gz",
-     "label": "哈希率Z90", "unit": "z", "scale": 1.0,
-     "z_file": None, "stale_days": 3},
-    {"block": "onchain_supplement", "key": "fees_z90", "file": "onchain_fees_z90.csv.gz",
-     "label": "手续费Z90", "unit": "z", "scale": 1.0,
-     "z_file": None, "stale_days": 3},
-    {"block": "onchain_supplement", "key": "tx_z90", "file": "onchain_tx_z90.csv.gz",
-     "label": "交易数Z90", "unit": "z", "scale": 1.0,
-     "z_file": None, "stale_days": 3},
-    {"block": "onchain_supplement", "key": "addr_z90", "file": "onchain_addr_z90.csv.gz",
-     "label": "活跃地址Z90", "unit": "z", "scale": 1.0,
-     "z_file": None, "stale_days": 3},
+     "z_file": None, "stale_days": 7},
 )
 
 _BLOCK_TITLES = {
-    "derivatives": "衍生品 / 杠杆",
+    "derivatives": "衍生品 / 仓位",
     "macro": "宏观 / 流动性",
-    "stablecoin": "稳定币 / 场内资金",
-    "onchain_supplement": "链上活动补充",
 }
 
 _SERIES_CACHE: dict[str, tuple[float, list[tuple[str, float]]]] = {}
@@ -239,6 +198,7 @@ def collect_datapack(cfg: dict | None = None, *, now: datetime | None = None) ->
         local_value = local_latest[1] if local_latest else None
         local_date = local_latest[0] if local_latest else ""
 
+        live_item = (live.get(block) or {}).get(key)
         live_value, live_obs_date = _live_entry(live, block, key)
         live_point = _parse_date(live_obs_date) if live_obs_date else live_as_of
         live_age_days = None
@@ -294,6 +254,10 @@ def collect_datapack(cfg: dict | None = None, *, now: datetime | None = None) ->
             "age_days": round(age_days, 2) if age_days is not None else None,
             "source": source,
         }
+        if isinstance(live_item, dict):
+            meta = {k: v for k, v in live_item.items() if k not in ("value", "as_of")}
+            if meta:
+                item["meta"] = meta
         if value is None:
             missing.append(f"{block}.{key}")
         else:
@@ -375,17 +339,20 @@ def format_datapack_context(datapack: dict | None) -> str:
             return text
 
         if block_id == "derivatives":
-            lines.append(f"- {title}：资金费 {part('funding_ann')}；7d累计 {part('funding_cum7')}；"
-                         f"OI {part('oi_level_z30')}；OI变化 {part('oi_chg_z30')}；基差 {part('basis_bps')}")
+            pos_text = part('top_pos_ls')
+            pos_meta = items.get('top_pos_ls', {}).get('meta') or {}
+            extras = []
+            if pos_meta.get('pct_30d') is not None:
+                extras.append(f"30d分位 {float(pos_meta['pct_30d']):.0%}")
+            if pos_meta.get('chg_30d') is not None:
+                extras.append(f"30d变化 {float(pos_meta['chg_30d']):+.2f}")
+            if extras:
+                pos_text += " (" + "，".join(extras) + ")"
+            lines.append(f"- {title}：资金费 {part('funding_ann')}；OI {part('oi_level_z30')}；"
+                         f"顶级交易员持仓多空比 {pos_text}")
         elif block_id == "macro":
-            lines.append(f"- {title}：DXY20d {part('dxy_chg20')}；US10Y {part('dgs10')}；"
-                         f"实际利率 {part('real_yield')}；2s10s {part('slope_2s10s')}；"
-                         f"SPX20d {part('spx_ret20')}；VIX {part('vix')}")
-        elif block_id == "stablecoin":
-            lines.append(f"- {title}：7d {part('chg7')}；30d {part('chg30')}；供应 {part('supply_z90')}")
-        else:
-            lines.append(f"- {title}：哈希 {part('hash_z90')}；手续费 {part('fees_z90')}；"
-                         f"交易数 {part('tx_z90')}；活跃地址 {part('addr_z90')}")
+            lines.append(f"- {title}：DXY20d {part('dxy_chg20')}；"
+                         f"实际利率 {part('real_yield')}；VIX {part('vix')}")
     quality = datapack.get("quality") or {}
     cov = quality.get("coverage")
     stale = quality.get("stale") or []
