@@ -319,7 +319,9 @@ def format_datapack_context(datapack: dict | None) -> str:
     if not isinstance(datapack, dict) or not datapack.get("available"):
         return ""
     blocks = datapack.get("blocks") or {}
-    lines: list[str] = ["", "## 定量数据包（辅助证据；过期/缺失会降低置信度）"]
+    quality = datapack.get("quality") or {}
+    stale_set = set(quality.get("stale") or [])
+    lines: list[str] = ["", "## 定量数据包（核心输入；过期/缺失会降低置信度）"]
     for block_id, title in _BLOCK_TITLES.items():
         items = blocks.get(block_id) or {}
         if not items:
@@ -334,8 +336,11 @@ def format_datapack_context(datapack: dict | None) -> str:
                 text += f" (Z {float(item['z']):+.2f})"
             if item.get("pct_4y") is not None:
                 text += f" (4y分位 {float(item['pct_4y']):.0%})"
-            if item.get("age_days") is not None and float(item["age_days"]) > 3:
-                text += f" [过期 {float(item['age_days']):.0f}d]"
+            age_days = item.get("age_days")
+            if f"{block_id}.{key}" in stale_set:
+                text += f" [过期 {float(age_days or 0):.0f}d]"
+            elif age_days is not None and float(age_days) >= 1:
+                text += f" (as_of {item.get('as_of') or '?'})"
             return text
 
         if block_id == "derivatives":
@@ -353,7 +358,6 @@ def format_datapack_context(datapack: dict | None) -> str:
         elif block_id == "macro":
             lines.append(f"- {title}：DXY20d {part('dxy_chg20')}；"
                          f"实际利率 {part('real_yield')}；VIX {part('vix')}")
-    quality = datapack.get("quality") or {}
     cov = quality.get("coverage")
     stale = quality.get("stale") or []
     missing = quality.get("missing") or []

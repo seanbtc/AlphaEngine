@@ -112,3 +112,20 @@ def test_live_per_key_old_date_not_rejected_by_file_age(tmp_path):
     assert item["value"] == 1.5
     assert item["source"] == "live"
     assert "derivatives.top_pos_ls" in data["quality"]["stale"]
+
+
+def test_format_datapack_context_only_marks_true_stale(tmp_path):
+    live_file = tmp_path / "live.json"
+    live_file.write_text(json.dumps({
+        "as_of": "2026-12-29T00:00:00Z",
+        "macro": {"vix": {"value": 14.8, "as_of": "2026-12-24"}},
+        "derivatives": {"funding_ann": {"value": 3.5, "as_of": "2026-12-29"}},
+    }), encoding="utf-8")
+    data = datapack.collect_datapack(
+        {"factor_dir": str(tmp_path / "missing"), "live_file": str(live_file)},
+        now=datetime(2026, 12, 29, 12, tzinfo=timezone.utc),
+    )
+    assert data["quality"]["stale"] == []
+    text = datapack.format_datapack_context(data)
+    assert "[过期" not in text.split("数据质量")[0]
+    assert "as_of 2026-12-24" in text
