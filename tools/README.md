@@ -2,6 +2,16 @@
 
 本目录工具与主分析管线隔离（不参与抓取/分析/发单）。当前工具：
 
+## alpha_onchain（主脉链上数据管线）
+
+- 2026-12-30 从工作区 `research/alpha_onchain/` 收进 AlphaEngine，主脉自包含。
+- 命令（`cd AlphaEngine` 后运行；直接跑 `python3 AlphaEngine/tools/alpha_onchain/cli.py` 也可）：
+  - `python3 -m tools.alpha_onchain.cli fetch --start 2010-07-01 --end <YYYY-MM-DD>`
+  - `python3 -m tools.alpha_onchain.cli build`（输出 `KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz`）
+  - `python3 -m tools.alpha_onchain.cli status|backtest|anchor`
+- 每日刷新脚本：`tools/alpha_onchain_daily.sh`（fetch → build → `tools/refresh_datapack.py`；失败经钉钉告警）。
+- 数据只是 AI 输入/审计；估值仍由 AI 唯一输出（见 `CORE-RULES.md`）。
+
 ## xwatch（独立 X 观察通道）
 
 - 采集关注账号时间线（fxtwitter；按 id 去重只追加），数据只写 `data/xwatch/`（已 gitignore）。

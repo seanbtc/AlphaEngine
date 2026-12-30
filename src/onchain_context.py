@@ -1,6 +1,6 @@
 """链上定量上下文（只读，失败不阻塞主流程）.
 
-数据由 ``research/alpha_onchain`` 生成：
+数据由 ``tools/alpha_onchain`` 生成：
 ``KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz``。
 本模块只用标准库读取最后一行，避免给 AlphaEngine 增加 pandas 依赖。
 

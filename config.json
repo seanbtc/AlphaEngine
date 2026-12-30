@@ -237,7 +237,7 @@
     "enabled": true
   },
   "onchain_context": {
-    "_note": "链上日频数据（研究层产物，只读）：完整数据由 research/alpha_onchain 生成到 KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz。2026-12 模型精简后 prompt 只注入核心项（MVRV-Z、盈利供应占比、投降指数），其余字段保留在 state/审计但不注入模型；由 AI 独立评估，不提供综合评分/regime/Goldilocks/权重（prompt_include_scores=false）。失败/过期 fail-open，不直接改 valuation 或下单。source_path 相对工作区根目录解析；stale_hours 超时标记 stale。",
+    "_note": "链上日频数据（研究层产物，只读）：完整数据由 tools/alpha_onchain 生成到 KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz。2026-12 模型精简后 prompt 只注入核心项（MVRV-Z、盈利供应占比、投降指数），其余字段保留在 state/审计但不注入模型；由 AI 独立评估，不提供综合评分/regime/Goldilocks/权重（prompt_include_scores=false）。失败/过期 fail-open，不直接改 valuation 或下单。source_path 相对工作区根目录解析；stale_hours 超时标记 stale。",
     "enabled": true,
     "source_path": "KlinesData/FACTORS/1d/onchain/btc_onchain.csv.gz",
     "stale_hours": 72,

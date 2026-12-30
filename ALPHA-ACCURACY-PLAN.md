@@ -1,11 +1,11 @@
 # Alpha 值准确性 · 框架优化方案
 
 > 状态：2026-12-09，主分支｜**不转策略、不下单、不改 live**
-> 关联：`research/alpha_onchain/`（数据/锚/回测）｜`src/onchain_context.py`（数据注入）
+> 关联：`tools/alpha_onchain/`（数据/锚/回测）｜`src/onchain_context.py`（数据注入）
 >
 > **2026-12-09 用户裁定（最终实施）**：不启用 anchor/blend/clamp；AlphaEngine 全部由 AI 评估。
 > 链上数据以**原始/透明派生指标**注入 prompt（`onchain_context.enabled=true`，
-> `prompt_include_scores=false`）；估值锚仅保留在 `research/alpha_onchain/anchor.py` 做历史研究，
+> `prompt_include_scores=false`）；估值锚仅保留在 `tools/alpha_onchain/anchor.py` 做历史研究，
 > **不参与估值**。下方 anchor/blend 内容是研究记录与备选方案，不是当前运行逻辑。
 
 ---
@@ -111,7 +111,7 @@ tweets + external refs + 链上原始指标 + 5 维证据
 
 - `state.onchain`：本轮链上输入摘要；
 - `prediction_log.onchain_context`：每轮预测记录当时输入，便于事后复盘；
-- 估值锚只保留在 `research/alpha_onchain/anchor.py` 做历史研究，**不参与估值**。
+- 估值锚只保留在 `tools/alpha_onchain/anchor.py` 做历史研究，**不参与估值**。
 
 > 备选研究（未启用）：anchor/blend/clamp；只有在未来有足够审计证据且用户明确批准时才考虑。
 
@@ -135,9 +135,9 @@ tweets + external refs + 链上原始指标 + 5 维证据
 
 ### Research
 
-- `research/alpha_onchain/anchor.py`：锚历史构建/评估（Rank IC、分桶、单调性），
+- `tools/alpha_onchain/anchor.py`：锚历史构建/评估（Rank IC、分桶、单调性），
   **仅研究，不参与估值**；
-- CLI：`python3 research/cli.py onchain anchor`。
+- CLI：`python3 -m tools.alpha_onchain.cli anchor`。
 
 ### 测试
 
@@ -190,7 +190,7 @@ F&G 7（映射 0.07）；全分量 anchor ≈ **0.039**，无链上数据集时 
 ### 频率决定（2026-12-09）
 
 - **AI 评估不增加**：维持周二/周四/周六 12:25 北京；估值是 4 年周期慢变量，日频 AI 会增加噪声与成本。
-- **数据刷新每日一次**：服务器 03:30 UTC 运行 `ops/alpha_onchain_daily.sh`，在 04:25 UTC 评估前刷新；
+- **数据刷新每日一次**：服务器 03:30 UTC 运行 `AlphaEngine/tools/alpha_onchain_daily.sh`，在 04:25 UTC 评估前刷新；
 - 这样既保证 AI 看到较新的链上数据，又不让估值每天漂移。
 
 ---
@@ -226,7 +226,7 @@ AlphaEngine 的 10 档（`src/valuation.py`）：
 
 ```bash
 # 研究层：估值锚历史评估（仅研究，不参与估值）
-python3 research/cli.py onchain anchor
+python3 -m tools.alpha_onchain.cli anchor
 
 # AlphaEngine：AI 唯一评估 + 链上原始数据注入
 # config.json -> onchain_context.enabled = true

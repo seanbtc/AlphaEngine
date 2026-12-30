@@ -6,20 +6,20 @@
 >
 > **2026-12-09 最终裁定**：不转策略、不启用 `alpha_L/H/T`；AlphaEngine 采用 **AI 唯一评估**，
 > 链上数据以原始/透明派生指标注入 prompt（`onchain_context.enabled=true`、`prompt_include_scores=false`）；
-> **不启用 anchor/blend/clamp**，估值的 anchor 仅保留在 `research/alpha_onchain` 做历史研究。
+> **不启用 anchor/blend/clamp**，估值的 anchor 仅保留在 `tools/alpha_onchain` 做历史研究。
 
 ---
 
 ## 开发状态（2026-12-09，dev 分支）
 
-- **P0 数据层已落地**：`research/alpha_onchain/`（BGeometrics + CoinMetrics → 日频数据集/QC/manifest），
-  `python3 research/cli.py onchain fetch|build|status`；CoinMetrics 实测 2010-07→2026-12-07 共 6004 行。
+- **P0 数据层已落地**：`tools/alpha_onchain/`（BGeometrics + CoinMetrics → 日频数据集/QC/manifest），
+  `python3 -m tools.alpha_onchain.cli fetch|build|status`；CoinMetrics 实测 2010-07→2026-12-07 共 6004 行。
 - **P1 研究原型已落地**：H-OC1/2/3 + 三线 v2 日频回测与报告（`onchain backtest`）；
   Goldilocks/SOPR 依赖 BGeometrics 免费档（约 4 年），长历史 H-OC2/3 用 CoinMetrics MVRV/NUPL。
 - **P2 AlphaEngine 已落地**：`src/onchain_context.py` + `config.json` `onchain_context`
   （`enabled=true`、`prompt_include_scores=false`）：只注入原始/透明派生指标，AI 唯一评估；
   不直接改估值/下单；AlphaEngine 测试 552 passed / 3 skipped。
-- **P3 仅研究近似**：三线 v2 在 `research/alpha_onchain/backtest.py` 模拟；**未改 AutoDCA runner/plans.csv**，
+- **P3 仅研究近似**：三线 v2 在 `tools/alpha_onchain/backtest.py` 模拟；**未改 AutoDCA runner/plans.csv**，
   `alpha_L/H/T` 仍 disabled。
 - **首轮结果（2022-12→2026-12，BGeometrics 4 年）**：
   - H-OC1 Goldilocks 多头 **+111.75%**，maxDD **-33.89%**，Sharpe **0.83**；最近 20% OOS **+10.15%**
@@ -40,7 +40,7 @@
 - `prompt_include_scores=false`：不注入综合评分、regime、Goldilocks、权重；
 - **不启用 anchor/blend/clamp**；`src/valuation_anchor.py` 已移除；
 - 审计：`state.onchain` + `prediction_log.onchain_context` 记录每轮输入，供事后复盘；
-- 研究锚（`research/alpha_onchain/anchor.py`）只做历史研究，不参与估值；
+- 研究锚（`tools/alpha_onchain/anchor.py`）只做历史研究，不参与估值；
 - 评价 Alpha 值用 **365/730 天** 的排序能力，不用 30/90 天。
 
 ---
